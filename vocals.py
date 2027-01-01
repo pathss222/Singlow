@@ -1,0 +1,198 @@
+"""Local singing detection for the selected Windows playback endpoint."""
+
+import queue
+import threading
+import time
+from collections import deque
+from pathlib import Path
+
+
+class VocalGate:
+    """Distinguish an instrumental lead-in from breaks after a vocal phrase."""
+
+    def __init__(self, waiting=False):
+        self.waiting = waiting
+        self.intro_checked = waiting
+        self.last_voice = None
+        self.recent = deque(maxlen=10)
+        self.peak = 0.0
+
+    def observe(self, score, now):
+        # Scores are independent AudioSet class activations, not percentages.
+        self.peak = max(self.peak * 0.99, score)
+        threshold = max(0.022, min(0.075, self.peak * 0.14))
+        self.recent.append((now, score))
+        # Quiet voices need longer, consistent evidence than a clear onset.
+        short = list(self.recent)[-4:]
+        hits = [t for t, s in short if s >= threshold]
+        strong = sum(s >= max(0.045, threshold) for _, s in short)
+        sustained = [t for t, s in self.recent if s >= threshold * 0.58]
+        if len(hits) >= 3 or strong >= 2 or len(sustained) >= 6:
+            if len(sustained) >= 6:
+                hits = sustained
+            self.intro_checked = True
+            self.last_voice = hits[-1]
+            if self.waiting:
+                self.waiting = False
+                # Backdate to the onset inside the 975 ms window. Weak signals
+                # typically need most of the window before they register.
+                lookback = 0.45 if strong >= 2 else 0.75
+                return dict(kind="voice", age=now - hits[0] + lookback)
+        elif not self.intro_checked and len(self.recent) == self.recent.maxlen:
+            self.intro_checked = True
+            if not sustained:
+                self.waiting = True
+                return dict(kind="intro", age=now - self.recent[0][0] + 0.975)
+        elif not self.waiting and self.last_voice is not None:
+            if score >= threshold * 0.65 and now - self.last_voice < 0.8:
+                self.last_voice = now
+            if now - self.last_voice >= 2.2:
+                self.waiting = True
+                return dict(kind="gap", age=now - self.last_voice + 0.35)
+        return None
+
+
+class Detector:
+    def __init__(self, rate, channels):
+        import numpy as np
+        from ai_edge_litert.interpreter import Interpreter
+
+        self.np = np
+        model = Path(__file__).with_name("models") / "yamnet.tflite"
+        self.model = Interpreter(model_content=model.read_bytes(), num_threads=1)
+        self.model.allocate_tensors()
+        self.input = self.model.get_input_details()[0]["index"]
+        self.output = self.model.get_output_details()[0]["index"]
+        self.channels = channels
+        # Block averages before interpolation limit aliasing on 48/96 kHz devices.
+        self.factor = max(1, round(rate / 16000))
+        self.samples = round(rate * 0.975 / self.factor)
+        self.block = self.samples * self.factor * channels * 2
+        self.hop = round(rate * 0.2) * channels * 2
+        self.x = np.arange(self.samples)
+        self.target = np.arange(15600) * rate / (16000 * self.factor)
+
+    def score(self, raw):
+        np = self.np
+        signal = np.frombuffer(raw, dtype="<i2").reshape(self.samples, -1).mean(axis=1)
+        peak = np.abs(signal).max()
+        if peak < 24:
+            return 0.0
+        signal = np.interp(self.target, self.x, signal) / max(3500, peak * 1.25)
+        self.model.set_tensor(self.input, signal.astype(np.float32))
+        self.model.invoke()
+        labels = self.model.get_tensor(self.output)[0]
+        # Singing, choir, yodelling, chanting, child/synthetic singing, rap,
+        # humming, vocal music and a cappella. Speech alone cannot resume lyrics.
+        return float(max(labels[24:33].max(), labels[249], labels[250]))
+
+
+class VocalMonitor:
+    def __init__(self, selected, waiting, emit):
+        self.selected = selected
+        self.emit = emit
+        self.gate = VocalGate(waiting)
+        self.stop = threading.Event()
+        self.ready = threading.Event()
+        self.chunks = queue.Queue(maxsize=64)
+        self.tap = None
+
+    def start(self):
+        threading.Thread(target=self._run, name="Singlow vocals", daemon=True).start()
+
+    def sample(self, cancel):
+        """Share the open stream with the ordinary eight-second recognition."""
+        from desktop import downmix
+
+        goal = self.rate * self.channels * 2 * 8
+        tap = queue.Queue(maxsize=64)
+        data = bytearray()
+        deadline = time.monotonic() + 12
+        self.tap = tap
+        try:
+            while len(data) < goal:
+                if cancel.is_set() or self.stop.is_set():
+                    raise InterruptedError()
+                if time.monotonic() > deadline:
+                    raise ValueError("재생 소리를 받지 못했어요.")
+                try:
+                    data.extend(tap.get(timeout=0.08))
+                except queue.Empty:
+                    continue
+            end = time.time() * 1000
+        finally:
+            self.tap = None
+        return downmix(data[:goal], self.channels, self.rate), end
+
+    def _feed(self, raw, count, timing, status):
+        if raw:
+            tap = self.tap
+            if tap is not None:
+                try:
+                    tap.put_nowait(raw)
+                except queue.Full:
+                    pass
+            try:
+                self.chunks.put_nowait((time.monotonic(), raw))
+            except queue.Full:
+                pass
+        return None, self.continue_flag
+
+    def _run(self):
+        try:
+            import pyaudiowpatch as pa
+            from desktop import playback_device
+
+            self.continue_flag = pa.paContinue
+            with pa.PyAudio() as driver:
+                device = playback_device(driver, self.selected)
+                self.rate = int(device["defaultSampleRate"])
+                self.channels = int(device["maxInputChannels"])
+                detector = Detector(self.rate, self.channels)
+                if self.stop.is_set():
+                    return
+                with driver.open(
+                    format=pa.paInt16,
+                    rate=self.rate,
+                    channels=self.channels,
+                    input=True,
+                    input_device_index=device["index"],
+                    frames_per_buffer=1024,
+                    stream_callback=self._feed,
+                ) as stream:
+                    self.ready.set()
+                    self._process(detector, stream)
+        except Exception:
+            if not self.stop.is_set():
+                self.emit(dict(kind="unavailable", age=0))
+        finally:
+            self.ready.clear()
+            self.stop.set()
+
+    def _process(self, detector, stream):
+        data = bytearray()
+        previous = None
+        while not self.stop.is_set():
+            try:
+                now, chunk = self.chunks.get(timeout=0.2)
+            except queue.Empty:
+                if not stream.is_active():
+                    raise RuntimeError("Output disconnected")
+                continue
+            if previous is not None and now - previous > 0.5:
+                data.clear()
+                self.gate = VocalGate(self.gate.waiting)
+            previous = now
+            data.extend(chunk)
+            if len(data) < detector.block:
+                continue
+            # Retain the overhang when callback and model hops are not multiples.
+            frame_end = now - (len(data) - detector.block) / (
+                self.rate * self.channels * 2
+            )
+            score = detector.score(data[: detector.block])
+            del data[: detector.hop]
+            change = self.gate.observe(score, frame_end)
+            if change and not self.stop.is_set():
+                change["age"] += max(0, time.monotonic() - frame_end)
+                self.emit(change)

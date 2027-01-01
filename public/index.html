@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#171c25" />
+    <link rel="icon" href="logo.svg" />
+    <title>Singlow · 한글 발음 노래방</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <main id="app">
+      <header>
+        <div class="logo">
+          <svg viewBox="0 0 40 40" aria-hidden="true">
+            <path d="M4 17v6M12 10v20M20 4v32M28 12v16M36 16v8" /></svg
+          >Singlow
+        </div>
+        <button id="search" class="pill">
+          <i data-icon="search"></i><span>노래 제목 또는 아티스트 검색</span><kbd>/</kbd>
+        </button>
+        <div class="row actions">
+          <button class="pill primary" id="listen">
+            <i data-icon="monitor-speaker"></i><span>탭 소리 인식</span>
+          </button>
+          <button id="microphone" title="마이크로 인식" aria-label="마이크로 인식">
+            <i data-icon="mic"></i>
+          </button>
+          <button id="overlay" title="화면 아래에 투명 자막 표시" aria-pressed="false" hidden>
+            투명 자막
+          </button>
+          <button id="settings" aria-label="자막 설정" title="자막 설정">
+            <i data-icon="settings"></i>
+          </button>
+        </div>
+      </header>
+      <section class="track row">
+        <div class="cover"><i data-icon="audio-lines"></i></div>
+        <div class="meta">
+          <strong id="title">재생 대기</strong>
+          <div class="row">
+            <span id="artist"></span><small id="kind" hidden></small
+            ><button id="resumeVerse" hidden title="지금 다음 가사 시작">바로 이어가기</button>
+          </div>
+        </div>
+        <div class="size-buttons row" role="group" aria-label="자막 크기">
+          <button id="smaller" aria-label="글자 작게" title="글자 작게">가−</button>
+          <button id="larger" aria-label="글자 크게" title="글자 크게">가+</button>
+        </div>
+        <label class="row reading-toggle"
+          ><span>한글 발음</span><input type="checkbox" id="reading" aria-label="한글 발음" checked
+        /></label>
+      </section>
+      <section id="stage" aria-label="노래방 자막">
+        <div class="empty-state">
+          <strong id="waitingTitle">음악을 재생해 주세요</strong>
+          <p id="waitingInfo">탭 소리를 인식하거나 제목을 검색하면 여기에 가사가 떠요.</p>
+        </div>
+      </section>
+      <footer>
+        <div class="timeline row">
+          <time id="elapsed">0:00</time
+          ><input
+            type="range"
+            id="seek"
+            min="0"
+            max="0"
+            step="0.01"
+            value="0"
+            aria-label="재생 위치"
+          /><time id="duration">0:00</time>
+        </div>
+        <div class="controls">
+          <div class="sync row">
+            <span class="row"><i data-icon="clock-3"></i>싱크</span>
+            <button id="minus" title="자막 0.5초 늦게" aria-label="자막 0.5초 늦게">
+              <i data-icon="minus"></i>
+            </button>
+            <button id="offset" title="싱크 초기화">0.0초</button>
+            <button id="plus" title="자막 0.5초 빠르게" aria-label="자막 0.5초 빠르게">
+              <i data-icon="plus"></i>
+            </button>
+          </div>
+          <div class="transport row">
+            <button id="prev" title="이전 가사" aria-label="이전 가사">
+              <i data-icon="skip-back"></i>
+            </button>
+            <button id="play" title="재생" aria-label="재생"><i data-icon="play"></i></button>
+            <button id="next" title="다음 가사" aria-label="다음 가사">
+              <i data-icon="skip-forward"></i>
+            </button>
+          </div>
+          <div class="views row">
+            <button id="list"><i data-icon="list-music"></i><span>전체 가사</span></button>
+            <button id="full" title="전체 화면" aria-label="전체 화면">
+              <i data-icon="maximize"></i>
+            </button>
+          </div>
+        </div>
+      </footer>
+    </main>
+    <dialog id="panel" aria-labelledby="heading">
+      <div class="row dialogTop">
+        <h2 id="heading"></h2>
+        <button id="close" aria-label="닫기"><i data-icon="x"></i></button>
+      </div>
+      <div id="content"></div>
+    </dialog>
+    <div id="notice" role="status"></div>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

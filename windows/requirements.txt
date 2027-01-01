@@ -1,0 +1,10 @@
+-r ../requirements.txt
+pywebview==6.2.1
+PyAudioWPatch==0.2.12.9
+Pillow==12.1.1
+winrt-Windows.Media.Control==4!10.0.28000.3231
+winrt-runtime==4.2.1
+ai-edge-litert==2.5.1
+numpy==1.26.4
+ml-dtypes==0.5.4
+msvc-runtime==14.51.36231

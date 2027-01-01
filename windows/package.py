@@ -1,0 +1,63 @@
+"""Build a portable zip with pre-staged x64 dependencies, CPython and GUI launcher."""
+
+import argparse
+import shutil
+from pathlib import Path
+from zipfile import ZipFile, ZIP_DEFLATED
+
+
+def package(build):
+    project = Path(__file__).resolve().parents[1]
+    app = build / "Singlow"
+    runtime = app / "runtime"
+    if app.exists():
+        raise FileExistsError(f"Please use a fresh staging directory: {app}")
+    runtime.mkdir(parents=True)
+    with ZipFile(build / "python.zip") as z:
+        z.extractall(runtime)
+    (runtime / "python312._pth").write_bytes(
+        b"python312.zip\r\n.\r\nLib/site-packages\r\nimport site\r\n"
+    )
+    shutil.copytree(
+        build / "winlib",
+        runtime / "Lib" / "site-packages",
+        ignore=shutil.ignore_patterns("bin", "__pycache__", "*.pyc", ".lock", "*.whl"),
+    )
+    # LiteRT loads the redistributable CRT alongside the embedded interpreter.
+    for lib in ("msvcp140.dll", "vcruntime140_threads.dll"):
+        shutil.copyfile(build / "winlib" / lib, runtime / lib)
+    shutil.copytree(project / "models", runtime / "models")
+    shutil.copytree(project / "public", runtime / "public")
+    for name in (
+        "desktop.py",
+        "vocals.py",
+        "layered.py",
+        "overlay.py",
+        "windows/NotoSansCJK-Bold.ttc",
+        "windows/Noto-LICENSE.txt",
+        "main.py",
+        "media_session.py",
+        "reading.py",
+        "windows/singlow.ico",
+    ):
+        shutil.copyfile(project / name, runtime / Path(name).name)
+    shutil.copyfile(build / "Singlow.exe", app / "Singlow.exe")
+    (app / "사용법.txt").write_text(
+        (project / "windows" / "사용법.txt").read_text(encoding="utf-8"),
+        encoding="utf-8-sig",
+        newline="\r\n",
+    )
+    archive = build / "Singlow-Windows-x64.zip"
+    with ZipFile(archive, "w", compression=ZIP_DEFLATED, compresslevel=6) as z:
+        for file in sorted(app.rglob("*")):
+            if file.is_file():
+                z.write(file, file.relative_to(build))
+    with ZipFile(archive) as z:
+        assert z.testzip() is None
+        print(f"{archive}, {len(z.namelist())} files, {archive.stat().st_size:,} bytes")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("staging", type=Path)
+    package(parser.parse_args().staging.resolve())

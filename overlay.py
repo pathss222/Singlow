@@ -1,0 +1,293 @@
+"""Transparent Windows captions. No browser rendering or window frame in this mode."""
+
+from __future__ import annotations
+
+import bisect
+import threading
+import time
+from functools import lru_cache
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageFont, ImageFilter
+
+FONT = Path(__file__).with_name("NotoSansCJK-Bold.ttc")
+if not FONT.exists():
+    FONT = FONT.parent / "windows" / FONT.name
+
+
+@lru_cache(20)
+def _font(size, index):
+    return ImageFont.truetype(
+        str(FONT), size, index=index, layout_engine=ImageFont.Layout.BASIC
+    )
+
+
+def _label(text, size, color, index, max_width, outline, weight):
+    # Fit the whole phrase without wrapping the pronunciation onto the next cue.
+    border = max(1, round(size * weight / 40)) if weight else 0
+    font = _font(size, index)
+    w = font.getlength(text)
+    if w > max_width - 4 * border:
+        size = max(8, int(size * (max_width - 4 * border) / w))
+        font = _font(size, index)
+        border = max(1, round(size * weight / 40)) if weight else 0
+    left, top, right, bottom = font.getbbox(text, stroke_width=border)
+    image = Image.new("RGBA", (max(1, right - left + 4), max(1, bottom - top + 4)))
+    ImageDraw.Draw(image).text(
+        (2 - left, 2 - top),
+        text,
+        font=font,
+        fill=color,
+        stroke_width=border,
+        stroke_fill=outline,
+    )
+    if image.width > max_width:
+        image = image.resize((max_width, image.height), Image.Resampling.LANCZOS)
+    return image
+
+
+def bright_background(level, previous):
+    # Two thresholds prevent rapid switching near mid-grey.
+    if level is None:
+        return previous
+    if previous is None:
+        return level >= 0.55
+    return level >= (0.43 if previous else 0.64)
+
+
+def contrast_style(state, bright):
+    if not state.get("contrast") or bright is None:
+        return state
+
+    def adjust(color, dark):
+        channels = bytes.fromhex(color[1:])
+        luma = sum(v * w for v, w in zip(channels, (0.213, 0.715, 0.072)))
+        # Keep the selected hue and leave readable colors untouched.
+        if dark:
+            factor = min(1, 66 / max(1, luma))
+            result = [round(v * factor) for v in channels]
+        else:
+            factor = min(1, 55 / max(1, 255 - luma))
+            result = [255 - round((255 - v) * factor) for v in channels]
+        return "#" + bytes(result).hex()
+
+    return dict(
+        state,
+        colors=[adjust(c, bright) for c in state["colors"]],
+        outline=adjust(state["outline"], not bright),
+    )
+
+
+class Renderer:
+    def __init__(self, width, height, dpi):
+        self.width, self.height, self.dpi = width, height, dpi
+        self._cached = lru_cache(5)(self._render_pair)
+
+    def _render_pair(
+        self, text, reading, face, scale, reading_scale, colors, outline, weight, shadow
+    ):
+        size = max(16, min(round(40 * self.dpi * scale), int(self.height * 0.235)))
+        reading_size = max(12, round(32 * self.dpi * reading_scale))
+        padding = (
+            max(5, round(max(size, reading_size if reading else 0) * 0.22))
+            if shadow
+            else 0
+        )
+        width = self.width - 10 - 2 * padding
+        original = _label(text, size, colors[0], face, width, outline, weight)
+        lines = [original]
+        if reading:
+            lines.append(
+                _label(reading, reading_size, colors[1], 1, width, outline, weight)
+            )
+        gap = round(size * 0.08)
+        result = Image.new(
+            "RGBA",
+            (
+                max(line.width for line in lines) + 2 * padding,
+                sum(line.height for line in lines)
+                + gap * (len(lines) - 1)
+                + 2 * padding,
+            ),
+        )
+        y = padding
+        for line in lines:
+            result.paste(line, ((result.width - line.width) // 2, y))
+            y += line.height + gap
+        if shadow:
+            # Blur only the alpha mask, preserving the fully transparent desktop.
+            mask = result.getchannel("A").filter(
+                ImageFilter.GaussianBlur(max(1, size * 0.065))
+            )
+            shade = Image.new("RGBA", result.size)
+            shade.paste(
+                (0, 0, 0, 180),
+                (
+                    0,
+                    round(size * 0.07),
+                    result.width,
+                    result.height + round(size * 0.07),
+                ),
+                mask,
+            )
+            result = Image.alpha_composite(shade, result)
+        return result, 2 * padding
+
+    def content_height(self, state):
+        scale = max(state["scale"], state.get("readingScale", state["scale"]))
+        return min(self.height, round(222 * self.dpi * max(1, scale)))
+
+    def render(self, state, now):
+        elapsed = (now - state["anchor"]) if state["playing"] else 0
+        rate = state.get("rate", 1)
+        clock = state["position"] + elapsed * rate
+        limit = state.get("limit")
+        if limit is not None:
+            clock = min(clock, limit)
+        cues = state["lines"]
+        times = state["times"]
+        if clock >= state["duration"] or not cues:
+            return None, None
+        t = clock + state["offset"]
+        i = max(0, bisect.bisect_right(times, t) - 1)
+        next_time = times[i + 1] if i + 1 < len(times) else float("inf")
+        lead = min(0.5, next_time - times[i])
+        motion = min(lead, state.get("motion", 250) / 1000)
+        u = min(1, max(0, (lead - (next_time - t)) / max(0.001, motion)))
+        p = u * u * (3 - 2 * u)
+        # A static phrase stays in the compositor until the next transition.
+        wait = (
+            max(
+                0.001,
+                min(next_time - t - (0 if u == 1 else lead), state["duration"] - clock)
+                / rate,
+            )
+            if state["playing"] and (limit is None or clock < limit)
+            else None
+        )
+        if limit is not None and wait is not None:
+            wait = min(wait, (limit - clock) / rate)
+        img = Image.new("RGBA", (self.width, self.height))
+        height = self.content_height(state)
+        step = height * 0.427
+        mid = self.height - height * 0.635
+        colors = tuple(state.get("colors", ("#eceae4", "#c2cfd8")))
+        opacity = state.get("opacity", 0.94)
+        for n, cue in enumerate(cues[i : i + 3]):
+            alpha = (
+                opacity
+                * (max(0, 1 - p * 1.4), 0.62 + 0.38 * p, 0.62 * max(0, 2 * p - 1))[n]
+            )
+            if alpha <= 0:
+                continue
+            if n == 0 and limit is not None and clock >= limit:
+                cue = {"text": "♪ ♪ ♪", "reading": ""}
+            pair, extra = self._cached(
+                cue["text"],
+                cue["reading"],
+                state["face"],
+                state["scale"],
+                state.get("readingScale", state["scale"]),
+                colors,
+                state.get("outline", "#242936"),
+                state.get("weight", 2),
+                state.get("shadow", False),
+            )
+            y = mid + step * (-0.82 * p, 1 - p, 1 + 0.32 * (1 - p))[n]
+            z = (1 - 0.25 * p, 0.64 + 0.36 * p, 0.64)[n]
+            # Keep font size identical with shadows on and off.
+            z *= min(1, height * 0.455 / max(1, pair.height - extra))
+            if abs(z - 1) > 0.002:
+                pair = pair.resize(
+                    (max(1, round(pair.width * z)), max(1, round(pair.height * z))),
+                    Image.Resampling.BILINEAR,
+                )
+            if alpha < 1:
+                pair = pair.copy()
+                pair.putalpha(pair.getchannel("A").point(lambda a: a * alpha))
+            img.alpha_composite(
+                pair, ((self.width - pair.width) // 2, round(y - pair.height / 2))
+            )
+        return img, wait
+
+
+class Captions:
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._update = threading.Event()
+        self._ready = threading.Event()
+        self._error = None
+        self._thread = None
+
+    def set_state(self, state):
+        state = dict(
+            state,
+            anchor=time.monotonic()
+            - max(0, min(2, (time.time() * 1000 - state["sent"]) / 1000)),
+        )
+        state["times"] = [l["time"] for l in state["lines"]]
+        with self._lock:
+            self._state = state
+            self._update.set()
+
+    def start(self, state):
+        self.set_state(state)
+        self._thread = threading.Thread(
+            target=self._run, name="Singlow captions", daemon=True
+        )
+        self._thread.start()
+        if not self._ready.wait(5) or self._error:
+            self.stop()
+            raise RuntimeError(str(self._error or "창을 열 수 없어요."))
+
+    def stop(self):
+        self._stop.set()
+        self._update.set()
+
+    def _run(self):
+        try:
+            from layered import LayeredWindow
+
+            with LayeredWindow() as window:
+                renderer = Renderer(window.width, window.height, window.dpi)
+                due = sample_at = 0.0
+                bright = None
+                state = None
+                while not self._stop.is_set():
+                    window.pump()
+                    now = time.monotonic()
+                    changed = self._update.is_set()
+                    if changed:
+                        with self._lock:
+                            self._update.clear()
+                            state = self._state
+                    if not state.get("contrast"):
+                        bright = None
+                        sample_at = 0
+                    elif (
+                        (window.visible or changed)
+                        and now >= sample_at
+                        and (changed or due - now > 0.08)
+                    ):
+                        # Do not block animation frames waiting for the display driver.
+                        mode = bright_background(
+                            window.brightness(renderer.content_height(state)), bright
+                        )
+                        changed |= mode != bright
+                        bright = mode
+                        sample_at = now + 0.4
+                        now = time.monotonic()
+                    if changed or now >= due:
+                        img, delay = renderer.render(contrast_style(state, bright), now)
+                        window.show(img)
+                        self._ready.set()
+                        due = (
+                            now + max(1 / 50, delay)
+                            if delay is not None
+                            else float("inf")
+                        )
+                    self._update.wait(max(0, min(0.08, due - time.monotonic())))
+        except Exception as exc:
+            self._error = exc
+            self._ready.set()
