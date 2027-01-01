@@ -6,6 +6,20 @@ from desktop import Bridge
 
 
 class TestPreferences(unittest.TestCase):
+    def test_song_and_cover_identity(self):
+        with tempfile.TemporaryDirectory() as folder, patch.dict(os.environ, {"LOCALAPPDATA": folder}):
+            b = Bridge()
+            self.assertEqual(b.song_info("트윙클", "StelLive")["page"], "멜론")
+            self.assertEqual(b.song_info("am00:02", "아세리")["page"], "TuneCore Japan")
+            self.assertTrue(b.save_song("Twinkle", "StelLive", "sample", 123, False))
+            self.assertEqual(Bridge().song_info("Twinkle", "스텔라이브")["saved"]["text"], "sample")
+            self.assertNotIn("saved", b.song_info("Twinkle", "Other"))
+            self.assertTrue(b.save_song("Test", "Artist", "test", 90, False, "video A"))
+            self.assertIsNone(b.saved_cover("video B"))
+            self.assertEqual(Bridge().saved_cover("video A")["text"], "test")
+            b.forget_cover("video A")
+            self.assertIsNone(b.saved_cover("video A"))
+
     def test_write_reopen_recover(self):
         with (
             tempfile.TemporaryDirectory() as folder,

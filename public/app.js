@@ -93,6 +93,14 @@ panel.oncancel = () => request?.abort()
 panel.onclick = (e) => {
   if (e.target === panel && !panel.matches(':hover')) close()
 }
+async function localSong(title, artist) {
+  if (!desktop || !title) return
+  try {
+    return await window.pywebview?.api?.song_info?.(title, artist)
+  } catch {
+    return undefined
+  }
+}
 async function api(path, options = {}) {
   let r
   try {
@@ -805,6 +813,8 @@ function search(query = '', match = null, message = '', submit = false, imported
     </label>
     <p id="hint"></p>
     <p id="reference" hidden></p>
+    <button class="soft" id="songPage" hidden></button>
+    ${match?.coverKey ? '<label class="field switch-field">이 영상에서 선택한 가사 기억하기<input id="rememberCover" type="checkbox" checked></label><button class="soft" id="forgetCover" hidden>저장한 가사 지우기</button>' : ''}
     <div id="results"></div>
     <div class="lyrics-actions">
       <button class="soft" id="importAgain" hidden>현재 곡 다시 찾기</button>
@@ -812,6 +822,17 @@ function search(query = '', match = null, message = '', submit = false, imported
     </div>`,
   )
   $('term').value = query
+  if (match?.coverKey) {
+    const forget = $('forgetCover')
+    window.pywebview.api.saved_cover?.(match.coverKey).then(row => {
+      if (!signal.aborted && row) forget.hidden = false
+    })
+    forget.onclick = async () => {
+      await window.pywebview.api.forget_cover(match.coverKey)
+      forget.hidden = true
+      if (!signal.aborted) $('hint').textContent = '이 영상에 저장한 가사를 지웠어요.'
+    }
+  }
   signal.addEventListener('abort', () => {
     if (match?.coverId) dismissedCover = match.coverId
     $('content').replaceChildren()
@@ -831,7 +852,13 @@ function search(query = '', match = null, message = '', submit = false, imported
   }
   let renderGroups = () => {}
   let suggestedArtist = ''
+  function resetReference() {
+    $('songPage').hidden = true
+    $('reference').hidden = true
+    $('results').replaceChildren()
+  }
   $('term').oninput = () => {
+    resetReference()
     if (suggestedArtist && $('searchArtist').value === suggestedArtist)
       $('searchArtist').value = ''
     suggestedArtist = ''
@@ -839,11 +866,12 @@ function search(query = '', match = null, message = '', submit = false, imported
     seq++
   }
   $('searchArtist').oninput = () => {
+    resetReference()
     suggestedArtist = ''
     seq++
   }
   $('hint').textContent = message || '곡명, 가수 또는 유튜브 링크를 입력해 주세요.'
-  $('paste').onclick = () => paste(match, $('term').value.trim())
+  $('paste').onclick = () => paste(match, $('term').value.trim(), $('searchArtist').value.trim())
   $('term').focus()
   let seq = 0
   $('query').onsubmit = (e) => {
@@ -870,8 +898,7 @@ function search(query = '', match = null, message = '', submit = false, imported
     }
     const token = ++seq
     const stale = () => signal.aborted || seq !== token
-    $('results').replaceChildren()
-    $('reference').hidden = true
+    resetReference()
     $('results').scrollTop = 0
     $('hint').textContent = '가사를 찾고 있어요…'
     try {
@@ -903,6 +930,15 @@ function search(query = '', match = null, message = '', submit = false, imported
         q = $('term').value = inferred.title
         suggestedArtist = artist = $('searchArtist').value = inferred.artist
       }
+      const info = !artistOnly && !wikiOnly && await localSong(q, artist)
+      if (stale()) return
+      if (info?.page) {
+        const button = $('songPage')
+        button.hidden = false
+        button.textContent = info.title + ' · ' + info.artist + '  —  ' + info.page + '에서 보기 ↗'
+        button.onclick = () => window.pywebview.api.open_song_page(info.title, info.artist)
+        noLyrics = '곡을 찾았어요. 자동 자막이 없으면 곡 페이지를 확인하거나 가사를 직접 넣어 주세요.'
+      }
       let variants = titleVariants(q)
       if (!wikiOnly && !variants.length) {
         const fromVideo = titleVariants(context)
@@ -912,11 +948,11 @@ function search(query = '', match = null, message = '', submit = false, imported
       const terms = pair ? new Set([pair[1], pair[0], pair.join(' '), q])
         : variants.length ? variants : q === imported[0] ? imported : [q]
       const fallback = desktop && prefs.wikiLookup && !artistOnly
-      let found = []
+      let found = info?.saved ? [info.saved] : []
       let failure
-      if (!wikiOnly) {
+      if (!wikiOnly && !found.length) {
         const attempts = Array.from(terms, term => [term, artist])
-        if (inferred) attempts.splice(1, 0, [q, ''])
+        if (inferred && !info?.page) attempts.splice(1, 0, [q, ''])
         for (const [term, filter] of attempts) {
           try {
             const params = new URLSearchParams({ q: term.slice(0, 180), expanded: 'true', artist: filter })
@@ -931,12 +967,13 @@ function search(query = '', match = null, message = '', submit = false, imported
               ref.textContent = response.references.length > 3
                 ? '동명곡이 여러 개예요. 가수 이름으로 좁혀 보세요.'
                 : '곡 정보 · ' + response.references.map(r => r.title + ' — ' + r.artist).join(' / ')
-              if (response.references.length === 1) {
+              if (response.references.length === 1 && !info?.page) {
                 if (imported.includes(term)) imported = [term]
                 noLyrics = '곡은 확인했지만 불러올 가사가 없어요. ' + pasteHelp
               }
             }
-            found = artistOnly ? rows : inferred
+            found = info?.page && artist ? rows.filter(t => t.creditMatch)
+              : artistOnly ? rows : inferred
               ? rows.filter(t => (t.creditMatch && filter) || normalize(t.title) === normalize(term))
               : pair && term !== q
               ? rows.filter(t => matchesPair(t, ...pair))
@@ -958,7 +995,8 @@ function search(query = '', match = null, message = '', submit = false, imported
         $('hint').textContent = '다른 출처에서 가사를 확인하고 있어요…'
         try {
           const name = inferred ? q : variants.at(-1) || (pair ? pair.join(' ') : q)
-          const wikiQuery = artist && !name.startsWith('https://') ? name + ' ' + artist : name
+          const wikiQuery = info?.page && artist ? info.title + ' ' + info.artist
+            : artist && !name.startsWith('https://') ? name + ' ' + artist : name
           found = await wikiRequest(wikiQuery, false, signal)
         } catch (e) {
           if (stale()) return
@@ -987,7 +1025,7 @@ function search(query = '', match = null, message = '', submit = false, imported
         addRow(
           parent,
           t.title,
-          t.source ? decodeURI(t.source) : (t.creditMatch ? '등록 가수 일치 · ' : '') + t.artist + ' · ' + format(t.duration || 0),
+          t.source ? decodeURI(t.source) : (t.local ? '내 PC에 저장됨 · ' : t.creditMatch ? '등록 가수 일치 · ' : '') + t.artist + ' · ' + format(t.duration || 0),
           t.source
             ? '일반 가사 · 시간 추정'
             : (isJapanese(t) ? '일본어 · ' : '') + (t.synced ? '싱크 가사' : '일반 가사'),
@@ -999,10 +1037,20 @@ function search(query = '', match = null, message = '', submit = false, imported
                 $('hint').textContent = '재생 중인 곡이 바뀌었거나 멈췄어요. 다시 재생해 주세요.'
                 return
               }
-              return select(
-                { ...t, duration: t.synced ? t.duration : media.duration },
-                mediaMatch(media),
-              )
+              const chosen = { ...t, duration: t.synced ? t.duration : media.duration || t.duration }
+              const active = mediaMatch(media)
+              if ($('rememberCover')?.checked && window.pywebview.api.save_song) {
+                try {
+                  const saved = await window.pywebview.api.save_song(t.title, t.artist, t.text,
+                    chosen.duration || 0, !!t.synced, active.coverKey)
+                  if (!saved) throw Error()
+                  missedTitle = null
+                } catch {
+                  if (!stale()) notice('이 영상에 가사를 저장하지 못했어요.')
+                }
+                if (stale()) return
+              }
+              return select(chosen, active)
             }
             select(t, match)
           },
@@ -1027,18 +1075,25 @@ function search(query = '', match = null, message = '', submit = false, imported
     }
   }
 }
-function paste(match, suggested = '') {
-  open(
+function paste(match, suggested = '', singer = '') {
+  const signal = open(
     '가사 직접 넣기',
     `<form class="stack" id="manual">
     <input class="text" id="name" placeholder="노래 제목" maxlength="120">
+    <input class="text" id="manualArtist" placeholder="가수 (선택)" maxlength="180">
     <input type="file" id="file" accept=".txt,.lrc,text/plain" aria-label="LRC 또는 텍스트 파일">
     <textarea class="text" id="lyrics" placeholder="[00:00.00]첫 번째 가사&#10;[00:05.00]두 번째 가사" maxlength="60000" required></textarea>
     <input class="text" type="number" min="1" max="36000" id="length" placeholder="곡 길이 (초, 선택)">
     <p>시간 표시가 없는 가사는 곡 길이에 맞춰 균등하게 나눠요. 길이를 비워 두면 한 줄당 4초로 계산해요.</p>
+    ${desktop ? '<label class="field switch-field">이 PC에 저장하고 다음에 다시 사용<input type="checkbox" id="rememberSong"></label>' : ''}
     <button class="primary pill">자막 만들기</button></form>`,
   )
-  $('name').value = match?.title || (/^https?:/i.test(suggested) ? '' : suggested.slice(0, 120))
+  $('name').value = (/^https?:/i.test(suggested) ? '' : suggested.slice(0, 120)) || match?.title || ''
+  $('manualArtist').value = singer || match?.artist || ''
+  if (match?.coverKey && $('rememberSong')) {
+    $('rememberSong').checked = true
+    $('rememberSong').parentNode.firstChild.textContent = '이 영상에 가사 저장하기'
+  }
   $('file').onchange = async () => {
     const f = $('file').files[0]
     if (f && f.size <= 250000) {
@@ -1046,14 +1101,28 @@ function paste(match, suggested = '') {
       $('name').value ||= f.name.replace(/\.[^.]*$/, '')
     } else if (f) $('lyrics').placeholder = '250KB 이하의 파일을 선택해 주세요.'
   }
-  $('manual').onsubmit = (e) => {
+  $('manual').onsubmit = async (e) => {
     e.preventDefault()
+    const title = $('name').value.trim(), artist = $('manualArtist').value.trim()
+    const text = $('lyrics').value, duration = +$('length').value || match?.mediaDuration || 0
+    if ($('rememberSong')?.checked) {
+      if (!title) return $('name').focus()
+      try {
+        const parsed = parse(text, duration)
+        if (!await window.pywebview.api.save_song(title, artist, text, parsed.duration, parsed.synced, match?.coverKey || ''))
+          throw Error()
+        missedTitle = null
+      } catch {
+        if (!signal.aborted) notice('저장하지 못했어요. 내용을 확인하거나 저장을 끄고 다시 시도해 주세요.')
+        return
+      }
+      if (signal.aborted) return
+    }
     select(
       {
-        title: $('name').value || '내 가사',
-        artist: match?.artist || '직접 입력',
-        text: $('lyrics').value,
-        duration: +$('length').value,
+        title: title || '내 가사',
+        artist: artist || '직접 입력',
+        text, duration,
       },
       match,
     )
@@ -1221,6 +1290,8 @@ function mediaMatch(media) {
   const estimated = !Number.isFinite(media.position)
   return {
     coverId: media.title,
+    coverKey: JSON.stringify([media.title.trim(), media.artist?.trim() || '', Math.round(media.duration || 0)]),
+    mediaDuration: media.duration,
     start: performance.now(),
     offset: estimated ? 0 : media.position,
     estimated,
@@ -1244,8 +1315,9 @@ async function findCover(media, query, signal) {
     successful++
     tracks.push(...rows)
   }
-  let track
-  if (credit) {
+  let track = credit && (await localSong(credit.title, credit.artist))?.saved
+  signal.throwIfAborted()
+  if (credit && !track) {
     const params = new URLSearchParams({ q: credit.title, artist: credit.artist, expanded: 'true' })
     try {
       const { tracks: rows } = await api('search?' + params, { signal })
@@ -1364,6 +1436,9 @@ async function findSong(match, signal) {
     if (normalize(pair[1]) === normalize(artist)) name = pair[0]
     else if (normalize(pair[0]) === normalize(artist)) name = pair[1]
   }
+  const saved = artist && (await localSong(name, artist))?.saved
+  signal.throwIfAborted()
+  if (saved) return { best: saved, name }
   let best, failure
   const searches = [
     { q: name.slice(0, 180), artist: artist.slice(0, 180), expanded: 'true' },
@@ -1472,12 +1547,22 @@ $('listen').onclick = () =>
     : listen('유튜브를 연 PC용 Chrome이나 Edge에서 이 링크를 열어 주세요.')
 async function nativeMatch(signal, media, searching) {
   const bridge = window.pywebview.api
+  if (media === undefined && prefs.coverLookup) media = await mediaInfo(signal)
+  if (media?.title && prefs.coverLookup && bridge.saved_cover) {
+    const timing = mediaMatch(media)
+    const track = await bridge.saved_cover(timing.coverKey).catch(() => null)
+    signal.throwIfAborted()
+    if (track && prefs.coverLookup) {
+      const current = await mediaInfo(signal)
+      if (current?.title && mediaMatch(current).coverKey === timing.coverKey)
+        return { ...mediaMatch(current), title: track.title, artist: track.artist, track, adaptVocals: true }
+    }
+  }
   // Start both paths together. A clear video title can win even if recognition
   // would return a different recording of the backing track.
   const audioResult = bridge
     .capture(selectedOutput)
     .catch((e) => ({ error: e.message || '소리 인식에 실패했어요.' }))
-  if (media === undefined && prefs.coverLookup) media = await mediaInfo(signal)
   signal.throwIfAborted()
   const query = prefs.coverLookup && mediaQuery(media)
   let attempted = false

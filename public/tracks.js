@@ -159,6 +159,19 @@ export function coverParts(raw, allowUnmarked = false, uploader = '') {
 export function originalCredit(raw) {
   if (!safe(raw)) return
   const text = raw.normalize('NFKC')
+  // Song (writers) - performers (romanized names) Cover.
+  // Read the credit beside the song before interpreting any trailing parentheses.
+  const leading = text.match(/^\s*([^()[\]|/]{1,90}?)\s*[(\[]([^()[\]|/]{1,75})[)\]]\s+[-–—]\s+(.+?)\s+(?:live\s+)?(?:cover(?:ed)?|커버(?:곡)?|歌ってみた|カバー)[.!。…\s]*$/iu)
+  if (leading && !marker.test(leading[1]) && !tag.test(leading[2]) &&
+      !marker.test(leading[2]) && !/^(?:remix|acoustic|short|full|piano|band|한국어|일본어)$/i.test(leading[2]) &&
+      (/[&×]|\s[xX]\s/.test(leading[2]) || collaboration.test(leading[3])))
+    return { title: leading[1].trim(), artist: leading[2].trim() }
+  const labelled = text.match(/^\s*([가-힣][가-힣 ]{1,48})\s*\(([a-z0-9 ._-]{2,60})\)\s*\|\s*([^|/]{1,90})$/i)
+  if (labelled && !marker.test(text) && !tag.test(labelled[2]) && !tag.test(labelled[3]))
+    return { title: labelled[3].trim(), artist: labelled[1].trim() }
+  const quotedTitle = text.match(/^\s*([^/|]{1,65}?)\s*\/\s*["“”「『]([^"“”「」『』]{1,100})["“”」』]\s*$/u)
+  if (quotedTitle && !marker.test(text))
+    return { title: quotedTitle[2].trim(), artist: quotedTitle[1].trim() }
   const bilingual = text.match(/^\s*([가-힣][가-힣 ]*?)\s+[A-Za-z][^/()]{1,80}\(([^()]{1,60})\)\s*\/.+(?:remix|리믹스|cover|커버)/i)
   if (bilingual && !tag.test(bilingual[2]) && !marker.test(bilingual[2]))
     return { title: clean(bilingual[1]), artist: clean(bilingual[2]) }

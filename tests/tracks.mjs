@@ -1,5 +1,12 @@
 import { parse } from '../public/lyrics.js'
 import assert from 'node:assert/strict'
+for (const [title, expected, artist] of [
+  ['GETCHA! (Giga & KIRA) - 유즈하 리코 x 아오쿠모 린 (Yuzuha Riko x Aokumo Rin) Cover', 'GETCHA!', 'Giga & KIRA'],
+  ['스텔라이브 (StelLive) | Twinkle', 'Twinkle', '스텔라이브'],
+  ['Aseri / ”am00:02”', 'am00:02', 'Aseri'],
+]) {
+  assert.deepEqual(mediaQuery({title}).credit, {title: expected, artist})
+}
 import { coverParts, mediaQuery, pickCover, pickSong } from '../public/tracks.js'
 assert.equal(parse('[00:00]Konbanwa\n[00:00]こんばんは', 15).lines[0].text, 'こんばんは')
 const native = {

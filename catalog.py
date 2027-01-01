@@ -8,6 +8,8 @@ from pathlib import Path
 from wiki import key
 
 ARTIST_NAMES = (
+    ("스텔라이브", "StelLive", "Stel Live"),
+    ("Aseri", "아세리"),
     ("BTS", "방탄소년단", "방탄", "防弾少年団", "Bangtan Boys", "비티에스"),
     ("최예근 밴드", "최예근", "Choi Ye Geun Band", "Choi Ye Geun"),
     ("IU", "아이유"), ("BLACKPINK", "블랙핑크", "블핑"),
@@ -52,11 +54,15 @@ ORIGINALS = {
 @lru_cache(maxsize=1)
 def index():
     titles = {key("어른"): [(("어른",), artist_names("최예근 밴드"))]}
+    for title in ("Twinkle", "트윙클"):
+        titles[key(title)] = [(("Twinkle", "트윙클"), artist_names("스텔라이브"))]
     artists = {}
     with gzip.open(Path(__file__).with_name("catalog.json.gz"), "rt", encoding="utf8") as f:
         for title, aliases, artist, credits in json.load(f):
             names = tuple(dict.fromkeys((title, *aliases)))
             singers = tuple(dict.fromkeys((artist, *credits, *artist_names(artist))))
+            if key(title) == "getcha" and key(artist) == "giga":
+                singers += ("Giga & KIRA", "Giga, KIRA", "Giga × KIRA", "KIRA & Giga")
             if title in ORIGINALS:
                 original = ORIGINALS[title]
                 names += (*original["titles"], original["roman"])

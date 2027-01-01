@@ -1,6 +1,7 @@
 """Singlow for Windows. No microphone is opened by the desktop capture bridge."""
 
 import asyncio
+import hashlib
 import json
 import re
 import tempfile
@@ -150,6 +151,21 @@ def clean_preferences(values):
     return result
 
 
+SONG_PAGES = {
+    ("Twinkle", "스텔라이브"): ("멜론", "https://www.melon.com/song/detail.htm?songId=601936689"),
+    ("am00:02", "Aseri"): ("TuneCore Japan", "https://linkco.re/qBNF9g9s/songs/3114512/lyrics?lang=en"),
+}
+
+
+def song_identity(title, artist):
+    from catalog import lookup, artist_names
+    matches, _ = lookup(title, artist)
+    if len(matches) == 1 and (artist or (matches[0][0][0], matches[0][1][0]) in SONG_PAGES):
+        names, singers = matches[0]
+        return names[0], singers[0]
+    return title.strip(), (artist_names(artist.strip()) or ("",))[0]
+
+
 class Bridge:
     def __init__(self):
         self._stop = threading.Event()
@@ -195,6 +211,66 @@ class Bridge:
             os.replace(f.name, target)
         finally:
             Path(f.name).unlink(missing_ok=True)
+
+    def open_song_page(self, title, artist):
+        page = SONG_PAGES.get((title, artist))
+        if not page:
+            return False
+        os.startfile(page[1])
+        return True
+
+    def _song_path(self, title, artist):
+        import unicodedata
+        parts = [unicodedata.normalize("NFKC", s).strip().casefold() for s in (title, artist)]
+        filename = hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+        return self._prefs_path().parent / "lyrics" / (filename + ".json")
+
+    def song_info(self, title, artist):
+        title, artist = song_identity(title, artist)
+        page = SONG_PAGES.get((title, artist))
+        result = dict(title=title, artist=artist, page=page[0] if page else "")
+        try:
+            saved = json.loads(self._song_path(title, artist).read_text(encoding="utf8"))
+            if isinstance(saved, dict) and isinstance(saved.get("text"), str):
+                result["saved"] = saved
+        except (OSError, ValueError):
+            pass
+        return result
+
+    def _cover_path(self, identity):
+        if not isinstance(identity, str) or not 1 <= len(identity) <= 2048:
+            raise ValueError("Invalid cover identity")
+        return self._prefs_path().parent / "covers" / (hashlib.sha256(identity.encode()).hexdigest() + ".json")
+
+    def saved_cover(self, identity):
+        try:
+            row = json.loads(self._cover_path(identity).read_text(encoding="utf8"))
+            if isinstance(row, dict) and isinstance(row.get("text"), str) and row["text"]:
+                return row
+        except (OSError, ValueError):
+            pass
+
+    def forget_cover(self, identity):
+        self._cover_path(identity).unlink(missing_ok=True)
+
+    def save_song(self, title, artist, text, duration, synced, cover=""):
+        if not title.strip() or not text.strip() or len(text) > 60000 or len(title) > 180 or len(artist) > 180:
+            return False
+        if cover:
+            path = self._cover_path(cover)
+        else:
+            title, artist = song_identity(title, artist)
+            path = self._song_path(title, artist)
+        path.parent.mkdir(exist_ok=True, parents=True)
+        row = dict(title=title, artist=artist, text=text, duration=duration, synced=bool(synced),
+                   creditMatch=bool(artist), local=True)
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+            f.write(json.dumps(row, ensure_ascii=False).encode())
+        try:
+            os.replace(f.name, path)
+        finally:
+            Path(f.name).unlink(missing_ok=True)
+        return True
 
     def media(self):
         from media_session import current_media

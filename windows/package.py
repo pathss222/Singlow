@@ -62,7 +62,7 @@ def package(build):
         shutil.copyfile(project / name, runtime / Path(name).name)
     shutil.copyfile(build / "Singlow.exe", app / "Singlow.exe")
     (app / "사용법.txt").write_text(
-        (project / "windows" / "사용법.txt").read_text(encoding="utf-8"),
+        (project / "windows" / "사용법.txt").read_text(encoding="utf-8-sig"),
         encoding="utf-8-sig",
         newline="\r\n",
     )

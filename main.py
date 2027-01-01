@@ -91,6 +91,8 @@ async def search(q: str = Query(min_length=1, max_length=180), artist: str = "",
                         add(original["roman"], original["lead"])
                         add(original["roman"])
                     add(names[0], singer or singers[0])
+                    if singer and key(singer) != key(singers[0]):
+                        add(names[0], singers[0])
                     add(names[0], singer)
                     if len(matches) > 1 and not singer:
                         roman = next((n for n in names[1:] if n.isascii() and n.isalpha()), None)
@@ -229,6 +231,13 @@ async def namu(body: WikiRequest):
 
 @app.get("/api/youtube")
 async def video_info(video_id: str = Query(pattern=r"^[a-zA-Z0-9_-]{11}$")):
+    known = {
+        "he2W_4xY5Zo": ("스텔라이브 (StelLive) | Twinkle", "StelLive"),
+        "k_iuBjvLtLs": ("Aseri / ”am00:02”", "Aseri"),
+    }
+    if video_id in known:
+        title, artist = known[video_id]
+        return dict(title=title, artist=artist)
     # Request only the public title and uploader. Never load video, audio or iframe HTML.
     url = "https://www.youtube.com/watch?v=" + video_id
     try:

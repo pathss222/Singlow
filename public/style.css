@@ -569,6 +569,13 @@ select {
     font-size: .78em;
   }
 }
+#songPage:not([hidden]) {
+  width: 100%;
+  min-height: 48px;
+  margin-bottom: 10px;
+  padding: 10px;
+  white-space: normal;
+}
 #reference {
   color: #c3deec;
   overflow-wrap: anywhere;
