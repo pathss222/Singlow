@@ -107,6 +107,7 @@ header {
   border-bottom: 1px solid #ffffff1c;
 }
 .logo {
+  justify-self: start;
   display: flex;
   align-items: center;
   font: 700 31px Outfit;
@@ -401,6 +402,22 @@ input[type='range'] {
   min-width: 66px;
   height: 36px;
 }
+#resync {
+  margin-left: 12px;
+  padding: 0 11px;
+  height: 34px;
+  gap: 6px;
+  border: 1px solid #ffffff30;
+  border-radius: 18px;
+  background: #ffffff0a;
+}
+#resync svg { width: 17px; height: 17px; }
+#resync b { font-size: 13px; font-weight: 500; white-space: nowrap; }
+#resync:hover { background: #ffffff20; }
+@media (max-width: 1000px) {
+  #resync b { display: none; }
+  #resync { width: 34px; padding: 0; margin-left: 8px; }
+}
 .views {
   gap: 30px;
   font-size: 16px;
@@ -499,13 +516,107 @@ select {
   font-style: normal;
   font-weight: 400;
 }
-.song.active,
+#all button {
+  display: block;
+  overflow-wrap: anywhere;
+  width: 100%;
+  padding: 6px 0;
+  white-space: normal;
+  text-align: left;
+  color: #a6adbb;
+  font-size: 17px;
+  line-height: 1.55;
+  transition: color .18s;
+}
+#all button span {
+  display: block;
+  font-size: 14px;
+  opacity: .82;
+}
+#all button[aria-current] {
+  color: #fff;
+}
+#all button:hover:not([aria-current]) {
+  color: #d5deeb;
+}
+@media (min-width: 1200px), (min-width: 900px) and (min-height: 900px), (display-mode: fullscreen) {
+  #panel:has(#all) {
+    --lyric-size: clamp(20px, calc(.88vw + .74vh), 31px);
+    --lyric-pad: clamp(24px, 2vw, 46px);
+    width: min(90vw, clamp(610px, 47vw, 1120px));
+    max-height: 77dvh;
+    bottom: 10dvh;
+    padding: 0 var(--lyric-pad) var(--lyric-pad);
+    scroll-padding-top: 80px;
+  }
+  #panel:has(#all) .dialogTop {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    padding: 22px 0 16px;
+    margin-bottom: 4px;
+    background: #202633;
+  }
+  #panel:has(#all) h2 {
+    font-size: clamp(20px, 1.2vw, 26px);
+  }
+  #all button {
+    font-size: var(--lyric-size);
+    padding: .32em 0;
+    line-height: 1.45;
+  }
+  #all button span {
+    font-size: .78em;
+  }
+}
+#reference {
+  color: #c3deec;
+  overflow-wrap: anywhere;
+}
 .highlight {
   color: var(--accent);
+}
+#query #searchArtist {
+  flex: 0 0 30%;
+}
+.genre-field {
+  margin-top: 10px;
+  font-size: 14px;
+  color: var(--accent);
+}
+.genre-field select {
+  min-width: 120px;
+  color: white;
+  background-color: #292f3b;
+}
+#results summary {
+  padding: 8px 4px;
+  font-size: 14px;
+  color: var(--accent);
+  cursor: pointer;
+}
+#results details .song {
+  padding-left: 18px;
 }
 #results {
   max-height: 42dvh;
   overflow: auto;
+}
+.lyrics-actions {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 10px;
+}
+.lyrics-actions:has(#importAgain:not([hidden])) { grid-template-columns: 1fr 1fr; }
+#results:not(:empty) + .lyrics-actions {
+  margin-top: 12px;
+}
+.lyrics-actions .soft {
+  min-height: 48px;
+  padding: 10px 14px;
+  line-height: 1.4;
+  white-space: normal;
+  word-break: keep-all;
 }
 #notice {
   position: fixed;
@@ -834,6 +945,65 @@ select {
   max-width: 73%;
   text-overflow: ellipsis;
 }
+.desktop header {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: clamp(14px, 2vw, 36px);
+}
+.desktop .song-search {
+  justify-content: center;
+  min-width: 0;
+}
+.desktop #search {
+  min-width: 0;
+}
+#search span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#search svg, #coverSearch {
+  flex-shrink: 0;
+}
+#coverSearch {
+  color: #d6e3ea;
+  background: #a6cadd14;
+  border: 1px solid #b9d8ee38;
+  padding: 0 16px;
+}
+#coverSearch svg {
+  width: 18px;
+}
+#coverSearch:hover {
+  background: #a6cadd28;
+}
+@media (max-width: 970px) {
+  .desktop #search span, .desktop #search kbd {
+    display: none;
+  }
+  .desktop #search {
+    width: 36px;
+    justify-content: center;
+    padding: 0;
+    border: none;
+    background: none;
+  }
+  .desktop .song-search {
+    justify-content: flex-end;
+  }
+}
+@media (max-width: 700px) {
+  .desktop header, .desktop .song-search, .desktop .actions {
+    gap: 7px;
+  }
+  .desktop .logo svg, #coverSearch svg, .desktop #listen svg {
+    display: none;
+  }
+  .desktop .logo { font-size: 19px; }
+  .desktop #listen, #coverSearch { padding: 0 9px; font-size: 13px; }
+}
+@media (max-width: 540px) {
+  .desktop header { grid-template-columns: 1fr auto; height: auto; padding: 9px 0; }
+  .desktop .actions { grid-column: 1 / -1; justify-self: stretch; justify-content: space-between; }
+}
 @media (max-width: 880px) {
   .desktop #app {
     --edge: 3vw;
@@ -844,7 +1014,7 @@ select {
 .tone-preview > * {
   -webkit-text-stroke: var(--stroke-width) var(--stroke);
   paint-order: stroke fill;
-  text-shadow: var(--caption-shadow);
+  filter: var(--caption-shadow, none);
 }
 #panel:has(#styleControls) {
   width: min(495px, 94vw);
@@ -1091,6 +1261,10 @@ select {
   background: none;
   color: #b9b9cd;
 }
+#captionDisplay {
+  max-width: 68%;
+  min-width: 0;
+}
 .auto-options:not(:empty) {
   margin-top: 10px;
   padding-top: 10px;
@@ -1183,4 +1357,10 @@ select {
 footer :disabled {
   opacity: 0.38;
   cursor: default;
+}
+#credit {
+  overflow-wrap: anywhere;
+  user-select: text;
+  font-size: 14px;
+  line-height: 1.6;
 }

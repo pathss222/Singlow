@@ -1,7 +1,9 @@
 name: Windows release
 on:
   push:
-    tags: ['v1.0.0']
+    branches: [main]
+    paths: ['windows/VERSION']
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
@@ -40,6 +42,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           name: portable
@@ -49,6 +54,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
         run: |
           sha256sum --check SHA256SUMS.txt
-          test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true
-          gh release upload "$GITHUB_REF_NAME" Singlow-Windows-x64.zip SHA256SUMS.txt
-          gh release edit "$GITHUB_REF_NAME" --draft=false --latest
+          version=$(cat windows/VERSION)
+          [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release create "$version" --target "$GITHUB_SHA" --draft --title "Singlow $version" --notes-file windows/RELEASE.md Singlow-Windows-x64.zip SHA256SUMS.txt
+          gh release edit "$version" --draft=false --latest

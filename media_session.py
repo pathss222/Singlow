@@ -1,6 +1,7 @@
 """Windows media controls for cover search and local playback tracking."""
 
 import asyncio
+import math
 import threading
 import time
 
@@ -86,15 +87,17 @@ async def _read(manager, follow=False, cover_title=None):
         if data and (not cover_title or data["title"] == cover_title):
             return data
 
-    result = await read(current)
-    if result or (follow and not cover_title) or not hasattr(manager, "get_sessions"):
-        return result
+    fallback = await read(current)
+    if (fallback and (not follow or fallback.get("playing"))) or not hasattr(manager, "get_sessions"):
+        return fallback
     for session in manager.get_sessions():
         if session is not current:
             result = await read(session)
-            if result:
+            if result and (not follow or result.get("playing")):
                 return result
-    return None
+            if not fallback:
+                fallback = result
+    return fallback
 
 
 def _run(task, *args):
@@ -120,6 +123,52 @@ def current_media():
     return _run(_lookup)
 
 
+async def _control(identity, action, seconds, valid):
+    async with asyncio.timeout(2.5):
+        manager = await _manager()
+        source, title = identity
+        candidates = []
+        for session in manager.get_sessions():
+            if session.source_app_user_model_id != source:
+                continue
+            props = await session.try_get_media_properties_async()
+            if props and props.title.strip() == title:
+                candidates.append(session)
+        if len(candidates) != 1:
+            return False
+        session = candidates[0]
+        props = await session.try_get_media_properties_async()
+        if not props or props.title.strip() != title or not valid():
+            return False
+        controls = session.get_playback_info().controls
+        if action == "play" and controls.is_play_enabled:
+            return await session.try_play_async()
+        if action == "pause" and controls.is_pause_enabled:
+            return await session.try_pause_async()
+        if action != "seek" or not controls.is_playback_position_enabled:
+            return False
+        if type(seconds) not in (int, float) or not math.isfinite(seconds):
+            return False
+        timeline = session.get_timeline_properties()
+        start = timeline.start_time.total_seconds()
+        end = timeline.end_time.total_seconds()
+        if not 0 < end - start <= 36000:
+            return False
+        lo, hi = timeline.min_seek_time.total_seconds(), timeline.max_seek_time.total_seconds()
+        if hi > lo:
+            start_limit, end = max(start, lo), min(end, hi)
+        else:
+            start_limit = start
+        if end <= start_limit:
+            return False
+        target = min(end, max(start_limit, start + seconds))
+        return await session.try_change_playback_position_async(round(target * 10_000_000))
+
+
+def control(identity, action, seconds, valid):
+    return bool(_run(_control, identity, action, seconds, valid))
+
+
 class PlaybackTracker:
     """Bind one lyric track to one media session. Only publish clock changes."""
 
@@ -130,8 +179,10 @@ class PlaybackTracker:
         self.missing_since = None
         self.lost = False
         self.stale = None
+        self.pending_back = None
 
     def observe(self, media, now):
+        pending, self.pending_back = self.pending_back, None
         if media:
             key = (media["source"], media["title"])
             if self.identity is None and (
@@ -174,6 +225,15 @@ class PlaybackTracker:
                     return None
                 if old is not None:
                     expected = old + (now - then) * rate if playing else old
+                    # Some players briefly republish an old position. Confirm a
+                    # backward seek with a second advancing sample before rewinding.
+                    if playing and position < expected - 0.65:
+                        if pending is None or not (
+                            position > pending[0]
+                            and abs(position - pending[0] - (now - pending[1]) * rate) < 0.45
+                        ):
+                            self.pending_back = (position, now)
+                            return None
                     if abs(position - expected) < (0.65 if playing else 0.04):
                         # Keep the latest timeline stamp even without a JS update.
                         previous["updated"] = media.get("updated")
@@ -196,7 +256,7 @@ async def _follow(stop, cover_title, emit):
             media = None
         change = tracker.observe(media, time.monotonic())
         if change is not None and not stop.is_set():
-            emit(change)
+            emit(change, None if tracker.lost else tracker.identity)
         await asyncio.sleep(0.24 if tracker.identity else 1)
 
 

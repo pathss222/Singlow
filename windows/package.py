@@ -43,6 +43,10 @@ def package(build):
     shutil.copytree(project / "public", runtime / "public")
     for name in (
         "desktop.py",
+        "wiki.py",
+        "catalog.py",
+        "catalog.json.gz",
+        "catalog-LICENSE.txt",
         "vocals.py",
         "layered.py",
         "overlay.py",

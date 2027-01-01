@@ -1,13 +1,24 @@
 // A hold caps only the displayed time. The underlying player clock keeps running.
-export function nextPhrase(lines, now, age, offset) {
+export function nextPhrase(lines, now, age, offset, remix = false) {
   const start = now - age + offset
   const index = lines.findIndex(
     (line, i) => i > 0 && line.time > start + 0.15 && /[\p{L}\p{N}]/u.test(line.text),
   )
   if (index < 1) return null
   const cue = lines[index].time - offset
+  if (remix) {
+    // The arrangement may insert a break where the source LRC has none.
+    if (cue < now - 3.5) return null
+    return { cue, limit: Math.max(0, cue - 0.51), grace: 40, remix: true }
+  }
   const limit = Math.max(0, lines[index - 1].time - offset, cue - 0.51)
-  return { cue, limit }
+  if (limit < now) return null
+  // Leave room for extended instrumentals, but don't stall a rapid verse
+  // when the detector loses a quiet voice.
+  const interval = lines[index].time - lines[index - 1].time
+  // A breath or a quiet line is not evidence of an instrumental break.
+  if (interval < 8) return null
+  return { cue, limit, grace: 8 }
 }
 
 // Do not interpret an instrumental passage halfway through a song as its intro.
@@ -15,7 +26,8 @@ export function introCue(lines, now, age, offset) {
   const first = lines.find((line) => /[\p{L}\p{N}]/u.test(line.text))
   if (!first || first.time < 2 || now - age > first.time || now > first.time + 1.5) return null
   const cue = first.time - offset
-  return { intro: true, cue, limit: Math.max(0, cue - 0.51) }
+  const limit = Math.max(0, cue - 0.51)
+  return limit < now ? null : { intro: true, cue, limit, grace: 5 }
 }
 
 export function additionalTime(hold, now, latency, automatic = true) {

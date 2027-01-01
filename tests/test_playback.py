@@ -89,7 +89,7 @@ class PlaybackTests(unittest.TestCase):
         ):
             bridge.watch_playback(1, True, "Sample")
             stop, title, emit = follow.call_args.args
-            emit(dict(playing=False, position=8.12, rate=1, lost=False))
+            emit(dict(playing=False, position=8.12, rate=1, lost=False), ("Player", "Sample"))
             self.assertEqual(title, "Sample")
             event = json.loads(sent[0].split("?.(")[1][:-1])
             self.assertEqual(event["token"], 1)

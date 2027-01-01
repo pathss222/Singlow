@@ -5,6 +5,7 @@ from __future__ import annotations
 import bisect
 import threading
 import time
+from contextlib import ExitStack
 from functools import lru_cache
 from pathlib import Path
 
@@ -78,10 +79,27 @@ def contrast_style(state, bright):
     )
 
 
+class ContrastFade:
+    def __init__(self):
+        self.target = None
+        self.start = self.since = 0.0
+
+    def value(self, bright, now):
+        if self.target is None or bright is None:
+            self.target = bright
+            self.start = float(bool(bright))
+            return self.start
+        t = min(1.0, max(0.0, (now - self.since) / 0.6))
+        value = self.start + (float(self.target) - self.start) * t * t * (3 - 2 * t)
+        if bright != self.target:
+            self.start, self.since, self.target = value, now, bright
+        return value
+
+
 class Renderer:
     def __init__(self, width, height, dpi):
         self.width, self.height, self.dpi = width, height, dpi
-        self._cached = lru_cache(5)(self._render_pair)
+        self._cached = lru_cache(6)(self._render_pair)
 
     def _render_pair(
         self, text, reading, face, scale, reading_scale, colors, outline, weight, shadow
@@ -137,11 +155,29 @@ class Renderer:
         scale = max(state["scale"], state.get("readingScale", state["scale"]))
         return min(self.height, round(222 * self.dpi * max(1, scale)))
 
-    def render(self, state, now):
+    def render(self, state, now, contrast=None):
+        alternate = None
+        if contrast is not None:
+            if 0 < contrast < 1:
+                alternate = contrast_style(state, True)
+            state = contrast_style(state, contrast == 1)
         elapsed = (now - state["anchor"]) if state["playing"] else 0
         rate = state.get("rate", 1)
-        clock = state["position"] + elapsed * rate
+        elapsed *= rate
+        adjustment = state.get("adjustment", 0)
+        applied = max(-elapsed * 0.2, min(adjustment, elapsed * 0.2))
+        clock = state["position"] + elapsed + applied
+        remaining = adjustment - applied
+        if remaining:
+            rate *= 1.2 if remaining > 0 else 0.8
         limit = state.get("limit")
+        release = state.get("release")
+        until_release = None
+        if limit is not None and release is not None:
+            if clock >= release:
+                limit = None
+            elif state["playing"]:
+                until_release = (release - clock) / rate
         if limit is not None:
             clock = min(clock, limit)
         cues = state["lines"]
@@ -167,6 +203,10 @@ class Renderer:
         )
         if limit is not None and wait is not None:
             wait = min(wait, (limit - clock) / rate)
+        if until_release is not None and wait is None:
+            wait = until_release
+        if remaining and wait is not None:
+            wait = min(wait, abs(remaining) / (state.get("rate", 1) * 0.2))
         img = Image.new("RGBA", (self.width, self.height))
         height = self.content_height(state)
         step = height * 0.427
@@ -193,6 +233,14 @@ class Renderer:
                 state.get("weight", 2),
                 state.get("shadow", False),
             )
+            if alternate:
+                # Blend cached glyphs so changing color never rebuilds fonts per frame.
+                other, _ = self._cached(
+                    cue["text"], cue["reading"], state["face"], state["scale"],
+                    state.get("readingScale", state["scale"]), tuple(alternate["colors"]),
+                    alternate["outline"], state.get("weight", 2), state.get("shadow", False),
+                )
+                pair = Image.blend(pair, other, contrast)
             y = mid + step * (-0.82 * p, 1 - p, 1 + 0.32 * (1 - p))[n]
             z = (1 - 0.25 * p, 0.64 + 0.36 * p, 0.64)[n]
             # Keep font size identical with shadows on and off.
@@ -247,21 +295,40 @@ class Captions:
 
     def _run(self):
         try:
-            from layered import LayeredWindow
+            from layered import LayeredWindow, target_display
 
-            with LayeredWindow() as window:
-                renderer = Renderer(window.width, window.height, window.dpi)
-                due = sample_at = 0.0
-                bright = None
+            with ExitStack() as windows:
+                check_at = 0
+                selected = signature = window = None
                 state = None
                 while not self._stop.is_set():
-                    window.pump()
+                    if window:
+                        window.pump()
                     now = time.monotonic()
                     changed = self._update.is_set()
                     if changed:
                         with self._lock:
                             self._update.clear()
                             state = self._state
+                    if now >= check_at or selected != state.get("display", "primary"):
+                        selected = state.get("display", "primary")
+                        check_at = now + 3
+                        try:
+                            display = target_display(selected)
+                        except (OSError, RuntimeError):
+                            if not window:
+                                raise
+                        else:
+                            key = (display[0], bytes(display[1]))
+                            if key != signature:
+                                windows.close()
+                                window = windows.enter_context(LayeredWindow(display))
+                                renderer = Renderer(window.width, window.height, window.dpi)
+                                signature = key
+                                due = sample_at = 0.0
+                                bright = None
+                                fade = ContrastFade()
+                                changed = True
                     if not state.get("contrast"):
                         bright = None
                         sample_at = 0
@@ -279,7 +346,10 @@ class Captions:
                         sample_at = now + 0.4
                         now = time.monotonic()
                     if changed or now >= due:
-                        img, delay = renderer.render(contrast_style(state, bright), now)
+                        amount = fade.value(bright, now)
+                        img, delay = renderer.render(state, now, amount if bright is not None else None)
+                        if bright is not None and amount != float(bright) and img is not None:
+                            delay = min(1 / 30, delay) if delay is not None else 1 / 30
                         window.show(img)
                         self._ready.set()
                         due = (

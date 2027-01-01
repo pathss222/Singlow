@@ -7,6 +7,7 @@ const palettes = {
   lilac: ['#ece8ef', '#cec4dc'],
 }
 const defaults = {
+  display: 'primary',
   original: palettes.mist[0],
   reading: palettes.mist[1],
   outline: '#242936',
@@ -18,7 +19,10 @@ const defaults = {
   dim: 16,
   contrast: true,
   autoListen: true,
+  linkPlayback: false,
+  searchGenre: 'all',
   coverLookup: true,
+  wikiLookup: true,
   vocalSync: true,
   motion: 250,
 }
@@ -26,6 +30,7 @@ export const prefs = { ...defaults }
 const key = 'singlow.captions.v1'
 const hex = /^#[0-9a-f]{6}$/i
 let writes = Promise.resolve()
+export const pendingPreferences = () => writes
 let loaded = false
 let ready
 export const preferencesReady = new Promise((resolve) => {
@@ -45,6 +50,13 @@ function serialize() {
     })
 }
 
+const genres = ['all', 'jp', 'kr', 'en', 'zh']
+export function setSearchGenre(value) {
+  if (!genres.includes(value)) return
+  prefs.searchGenre = value
+  serialize()
+}
+
 export async function loadPreferences() {
   if (loaded) return
   if (desktop && !window.pywebview?.api?.load_preferences) return
@@ -55,7 +67,11 @@ export async function loadPreferences() {
       : JSON.parse(localStorage.getItem(key))
     for (const [k, value] of Object.entries(defaults)) {
       if (typeof data?.[k] !== typeof value) continue
-      if (typeof value === 'string' && !hex.test(data[k])) continue
+      if (k === 'searchGenre') {
+        if (!genres.includes(data[k])) continue
+      } else if (k === 'display') {
+        if (!/^(primary|DISPLAY\d+)$/.test(data[k])) continue
+      } else if (typeof value === 'string' && !hex.test(data[k])) continue
       prefs[k] = data[k]
     }
     if (typeof data?.readingScale !== 'number') prefs.readingScale = prefs.scale
@@ -78,7 +94,7 @@ function apply() {
     scale: prefs.scale,
     'reading-scale': prefs.readingScale,
     dim: prefs.dim / 100,
-    'caption-shadow': prefs.shadow ? '0 .075em .14em rgba(0,0,0,.76)' : 'none',
+    'caption-shadow': prefs.shadow ? 'drop-shadow(0 .075em .07em rgba(0,0,0,.70))' : 'none',
   }))
     style.setProperty('--' + name, value)
   $('smaller').disabled = Math.max(prefs.scale, prefs.readingScale) <= 0.7
@@ -134,9 +150,12 @@ export const styleControls = `
     ${slider('strength')}</div>
     <div class="auto-options">${
       desktop
-        ? `<label class="field switch-field"><span>앱 시작 시 연속 인식<small>다음 실행부터 재생 중인 곡을 자동으로 찾아요.</small></span><input id="autoListen" type="checkbox"></label>
+        ? `<label class="field">자막 모니터<select id="captionDisplay"><option value="primary">Windows 주 모니터</option></select></label>
+    <label class="field switch-field"><span>앱 시작 시 연속 인식<small>다음 실행부터 재생 중인 곡을 자동으로 찾아요.</small></span><input id="autoListen" type="checkbox"></label>
+    <label class="field switch-field"><span>재생 앱 연동 · 실험 기능<small>재생 바, 가사 줄 이동과 재생·일시정지를 지원하는 앱에 함께 적용해요.</small></span><input id="linkPlayback" type="checkbox"></label>
     <label class="field switch-field"><span>커버곡 자동 검색<small>소리 인식과 함께 Windows 재생 제목·아티스트에서 추린 검색어를 LRCLIB에 보내요.</small></span><input id="coverLookup" type="checkbox"></label>
-    <label class="field switch-field"><span>자동 싱크 · 베타<small>PC에서 보컬을 감지해 첫 가사와 간주 뒤의 시작 시점을 맞춰요.</small></span><input id="vocalSync" type="checkbox"></label>
+    <label class="field switch-field"><span>추가 가사 검색<small>일반 검색 결과가 없을 때만 곡명과 가수를 나무위키에 보내요.</small></span><input id="wikiLookup" type="checkbox"></label>
+    <label class="field switch-field"><span>자동 싱크 · 베타<small>커버곡의 보컬을 감지해 첫 가사와 간주 뒤의 시작 시점을 맞춰요.</small></span><input id="vocalSync" type="checkbox"></label>
     <label class="field switch-field"><span>배경에 맞춰 투명 자막 색 조절<small>기기에서만 밝기를 확인해요. 끄면 지정한 색을 유지해요.</small></span><input id="contrast" type="checkbox"></label>`
         : ''
     }</div>
@@ -144,8 +163,9 @@ export const styleControls = `
   </div>`
 export const shadeControl = slider('shade')
 
-const switches = ['shadow', 'autoListen', 'contrast', 'coverLookup', 'vocalSync']
+const switches = ['shadow', 'autoListen', 'linkPlayback', 'contrast', 'coverLookup', 'wikiLookup', 'vocalSync']
 function syncForm() {
+  if ($('captionDisplay')) $('captionDisplay').value = prefs.display
   for (const id of Object.keys(fields)) {
     $(id + 'Color').value = prefs[id]
     $(id + 'Hex').value = prefs[id].toUpperCase()
@@ -170,6 +190,24 @@ export function bindPreferences(close) {
     if (save) serialize()
   }
   syncForm()
+  const display = $('captionDisplay')
+  if (display) {
+    display.onchange = () => {
+      prefs.display = display.value
+      update()
+    }
+    window.pywebview?.api?.displays?.().then((screens) => {
+      if (!display.isConnected) return
+      for (const screen of screens) {
+        const name = screen.id.replace('DISPLAY', '모니터 ')
+        const label = name + (screen.primary ? ' (주)' : '') + ' · ' + screen.width + '×' + screen.height
+        display.add(new Option(label, screen.id))
+      }
+      if (prefs.display !== 'primary' && !screens.some(s => s.id === prefs.display))
+        display.add(new Option('연결 끊김 · 주 모니터 사용', prefs.display))
+      display.value = prefs.display
+    }).catch(() => { display.value = 'primary' })
+  }
   $('tone').onchange = (e) => {
     ;[prefs.original, prefs.reading] = palettes[e.target.value]
     update()
@@ -224,7 +262,10 @@ export function bindPreferences(close) {
   $('resetStyle').onclick = () => {
     Object.assign(prefs, defaults, {
       autoListen: prefs.autoListen,
+      linkPlayback: prefs.linkPlayback,
+      searchGenre: prefs.searchGenre,
       coverLookup: prefs.coverLookup,
+      wikiLookup: prefs.wikiLookup,
       vocalSync: prefs.vocalSync,
     })
     update()

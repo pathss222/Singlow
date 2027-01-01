@@ -53,7 +53,7 @@ class TestCore(unittest.TestCase):
                 "main.recognize_pcm", return_value={"offset": 12.123}
             ) as recognize:
                 match = bridge.capture("Headphones")
-                self.assertEqual(len(recognize.call_args.args[0]), 256000)
+                self.assertEqual(len(recognize.call_args.args[0]), 5 * 16000 * 2)
             self.assertAlmostEqual(match["offset"], 12.123, delta=0.025)
             self.assertIn("error", bridge.capture("missing"))
 

@@ -73,14 +73,14 @@ def playback_device(driver, selected):
     return device
 
 
-def system_sample(stop, selected=""):
+def system_sample(stop, selected="", seconds=5):
     import pyaudiowpatch as pa
 
     with pa.PyAudio() as driver:
         device = playback_device(driver, selected)
         channels = int(device["maxInputChannels"])
         rate = int(device["defaultSampleRate"])
-        goal = rate * channels * 2 * 8
+        goal = rate * channels * 2 * seconds
         data = bytearray()
 
         def on_audio(chunk, count, timing, status):
@@ -114,6 +114,11 @@ def clean_preferences(values):
     if not isinstance(values, dict):
         return {}
     result = {}
+    if values.get("searchGenre") in ("all", "jp", "kr", "en", "zh"):
+        result["searchGenre"] = values["searchGenre"]
+    display = values.get("display")
+    if isinstance(display, str) and re.fullmatch(r"primary|DISPLAY[0-9]+", display):
+        result["display"] = display
     for key in ("original", "reading", "outline"):
         color = values.get(key)
         if isinstance(color, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", color):
@@ -123,7 +128,9 @@ def clean_preferences(values):
         "automatic",
         "contrast",
         "autoListen",
+        "linkPlayback",
         "coverLookup",
+        "wikiLookup",
         "vocalSync",
     ):
         if isinstance(values.get(key), bool):
@@ -150,12 +157,21 @@ class Bridge:
         self._watch_lock = threading.Lock()
         self._watch_stop = threading.Event()
         self._watch_id = -1
+        self._media_identity = None
+        self._control_lock = threading.Lock()
+        self._recognition_wait = threading.Event()
         self._vocal_id = -1
         self._vocals = None
+        self._retry_device = None
 
     @staticmethod
     def _prefs_path():
         return Path(os.environ["LOCALAPPDATA"]) / "Singlow" / "captions.json"
+
+    def displays(self):
+        from layered import display_list
+
+        return display_list()
 
     def load_preferences(self):
         try:
@@ -183,9 +199,13 @@ class Bridge:
     def watch_playback(self, token, enabled, cover_title=None):
         from media_session import follow
 
-        def emit(change):
+        def emit(change, identity):
             import webview
 
+            with self._watch_lock:
+                if token != self._watch_id or self._watch_stop.is_set():
+                    return
+                self._media_identity = identity
             # Pass only numeric clock data and flags to the app, not media metadata.
             change.update(token=token, sent=time.time() * 1000)
             payload = json.dumps(change, allow_nan=False)
@@ -195,10 +215,26 @@ class Bridge:
             if token <= self._watch_id:
                 return
             self._watch_id = token
+            self._media_identity = None
             self._watch_stop.set()
             if enabled:
                 self._watch_stop = threading.Event()
                 follow(self._watch_stop, cover_title, emit)
+
+    def control_media(self, token, title, action, seconds=None):
+        from media_session import control
+
+        with self._control_lock:
+            identity = self._media_identity
+
+            def valid():
+                return (token == self._watch_id and not self._watch_stop.is_set()
+                        and identity == self._media_identity
+                        and self.load_preferences().get("linkPlayback") is True)
+
+            if not identity or identity[1] != title or not valid():
+                return False
+            return control(identity, action, seconds, valid)
 
     def watch_vocals(self, token, enabled, selected="", waiting=False):
         from vocals import VocalMonitor
@@ -222,9 +258,17 @@ class Bridge:
                 self._vocals.start()
 
     def _end_watch(self):
+        self._recognition_wait.set()
         self._watch_stop.set()
         if self._vocals:
             self._vocals.stop.set()
+
+    def wait_recognition(self, milliseconds):
+        """Wake the JS monitor independently of throttled background timers."""
+        with self._watch_lock:
+            self._recognition_wait.set()
+            self._recognition_wait = event = threading.Event()
+        event.wait(max(0, min(25, milliseconds / 1000)))
 
     def outputs(self):
         """Expose playback endpoints only. No input or microphone devices."""
@@ -237,20 +281,25 @@ class Bridge:
         from main import HTTPException, recognize_pcm
 
         if not self._lock.acquire(False):
-            return {"error": "이전 인식이 끝난 후 다시 시도해 주세요."}
+            return {"error": "이전 인식이 끝난 후 다시 시도해 주세요.", "busy": True}
         try:
             self._stop.clear()
+            seconds = 8 if self._retry_device == selected else 5
+            self._retry_device = None
             monitor = self._vocals
             if monitor and monitor.selected == selected and monitor.ready.is_set():
-                pcm, end = monitor.sample(self._stop)
+                pcm, end = monitor.sample(self._stop, seconds)
             else:
-                pcm, end = system_sample(self._stop, selected)
+                pcm, end = system_sample(self._stop, selected, seconds)
             if self._stop.is_set():
                 raise InterruptedError()
             match = asyncio.run(recognize_pcm(pcm))
-            return dict(match, end=end)
+            return dict(match, end=end, sampleMs=len(pcm) / 32)
         except HTTPException as exc:
-            return {"error": exc.detail}
+            retry = exc.status_code == 404 and seconds == 5 and not self._stop.is_set()
+            if retry:
+                self._retry_device = selected
+            return {"error": exc.detail, "retry": retry}
         except InterruptedError:
             return {"error": "인식을 중지했어요."}
         except ValueError as exc:
@@ -264,6 +313,14 @@ class Bridge:
 
     def cancel(self):
         self._stop.set()
+
+    def reset_session(self):
+        self.cancel()
+        self._retry_device = None
+        with self._watch_lock:
+            self._end_watch()
+            self._watch_id = self._vocal_id = int(time.time() * 1000) - 1
+        self.hide_overlay()
 
     def overlay(self, state):
         from overlay import Captions

@@ -1,7 +1,8 @@
-"""Approximate Hangul readings for lyrics. Preserve words we cannot pronounce."""
+"""Approximate Hangul readings, preserving the original lyric separately."""
 
 import re
 import threading
+import unicodedata
 from functools import lru_cache
 
 
@@ -81,14 +82,7 @@ def katakana(s):
                 "ㅇ", dict(zip("ㅑㅕㅛㅠㅖㅘㅝㅟ", "ㅏㅓㅗㅜㅔㅏㅓㅣ")).get(v, v)
             )
         elif ch == "ン":
-            c = (
-                "ㅇ"
-                if nxt and nxt in "カキクケコガギグゲゴ"
-                else "ㅁ"
-                if nxt and nxt in "バビブベボパピプペポマミムメモ"
-                else "ㄴ"
-            )
-            out = close(out, c, "응")
+            out = close(out, "ㄴ", "은")
         elif ch == "ッ":
             out = close(out, "ㄱ" if nxt and nxt in "カキクケコ" else "ㅅ", "")
         else:
@@ -97,23 +91,46 @@ def katakana(s):
     return out
 
 
+_jp_chars = r"ぁ-ゖゝゞァ-ヺー-ヿ㐀-鿿々〆〇\u2e80-\u2fdf\uf900-\ufaff\U00020000-\U000323af"
+_unread = re.compile(f"[{_jp_chars}]+")
+_segments = re.compile(r"[A-Za-z]+(?:['’][A-Za-z]+)*(?:(?<=[nN])['’](?![A-Za-z]))?|[" + _jp_chars + "]+")
+
+
+@lru_cache(maxsize=4096)
+def fallback_kana(ch):
+    if "ぁ" <= ch <= "ゖ":
+        return chr(ord(ch) + 96)
+    if "ァ" <= ch <= "ヺ" or ch == "ー":
+        return ch
+    # An unknown compound can still contain independently readable characters.
+    return "".join(t.feature.pron or t.feature.kana or "" for t in local.tagger(ch)) or "…"
+
+
 def japanese(s):
+    s = s.replace("何時しか", "いつしか").replace("事の実", "事のみ")
     if not hasattr(local, "tagger"):
         from fugashi import Tagger
 
         local.tagger = Tagger()
     out = []
     for t in local.tagger(s):
-        sound = t.feature.pron or "".join(
-            chr(ord(c) + 96) if "ぁ" <= c <= "ゖ" else c for c in t.surface
-        )
+        sound = t.feature.pron or t.feature.kana
+        if not sound:
+            sound = "".join(fallback_kana(c) for c in t.surface)
         # UniDic prefers the formal reading for the pronoun, even in casual lyrics.
         if t.surface == "私" and t.feature.pos1 == "代名詞":
             sound = "ワタシ"
+        # A grammatical ん can be a separate token. Attach it before
+        # inserting the next word boundary.
+        if sound.startswith("ン") and out:
+            out[-1] = close(out[-1], "ㄴ", "은")
+            sound = sound[1:]
+            if not sound:
+                continue
         if not out or t.feature.pos1 not in ("助詞", "助動詞", "接尾辞", "補助記号"):
             out.append("")
         out[-1] += katakana(sound)
-    return " ".join(out)
+    return _unread.sub("…", " ".join(out))
 
 
 @lru_cache(maxsize=1)
@@ -140,6 +157,13 @@ cons = dict(
         "ㅂㅊㄷㄷㅍㄱㅎㅈㅋㄹㅁㄴㅇㅍㄹㅅㅅㅌㅅㅂㅇㅇㅈㅈ",
     )
 )
+common.update({
+    "forever": "포레버", "beautiful": "뷰티풀", "sorry": "쏘리",
+    "really": "리얼리", "tonight": "투나잇", "tomorrow": "투모로우",
+    "new": "뉴", "more": "모어", "only": "온리", "get": "겟",
+    "memory": "메모리", "memories": "메모리즈", "wonderful": "원더풀",
+    "rhythm": "리듬", "but": "벗", "stellar": "스텔라",
+})
 vow = dict(
     zip(
         ["AA", "AE", "AH", "AO", "AW", "AY", "EH", "ER", "EY", "IH", "IY", "OW", "OY", "UH", "UW"],
@@ -148,22 +172,50 @@ vow = dict(
 )
 
 
+_letters = dict(zip("abcdefghijklmnopqrstuvwxyz",
+    "에이 비 씨 디 이 에프 지 에이치 아이 제이 케이 엘 엠 엔 오 피 큐 알 에스 티 유 브이 더블유 엑스 와이 지".split()))
+
+
 @lru_cache(maxsize=4096)
 def english(word):
     key = word.lower().replace("’", "'")
     if key in common:
         return common[key]
-    pronunciation = _pronunciations().get(key)
+    if key.rstrip("'") == "runnin":
+        return "뤄닌"
+    if re.fullmatch(r"gentlem[ae]n(?:'s|ly)?", key):
+        return "제널맨" + ("즈" if key.endswith("'s") else "리" if key.endswith("ly") else "")
+    lexicon = _pronunciations()
+    pronunciation = lexicon.get(key)
+    # Sung -in' forms use the full -ing entry with a final N.
+    dropped = False
+    if not pronunciation and key.rstrip("'").endswith("in"):
+        pronunciation = lexicon.get(key.rstrip("'") + "g")
+        dropped = bool(pronunciation)
     if not pronunciation:
-        return word
-    phones = [p.rstrip("012") for p in pronunciation.decode().split()]
+        for limit in (2, 1):
+            shorter = re.sub(r"([a-z])\1{2,}", lambda m: m[1] * limit, key)
+            pronunciation = lexicon.get(shorter)
+            if pronunciation:
+                break
+    if not pronunciation:
+        return "".join(_letters.get(c, "") for c in key)
+    stressed = pronunciation.decode().split()
+    phones = [p.rstrip("012") for p in stressed]
+    if dropped and phones[-1] == "NG":
+        phones[-1] = "N"
     out = ""
     onset = None
     for i, p in enumerate(phones):
         nxt = phones[i + 1] if i + 1 < len(phones) else None
+        if p == "Y" and onset and nxt in vow:
+            continue
         if p in vow:
-            v = vow[p]
-            if onset in ["W", "Y", "SH", "CH", "JH", "ZH"]:
+            # Weak syllabic -le/-al, as in "people" and "little".
+            v = "으" if stressed[i] == "AH0" and nxt == "L" and i + 2 == len(phones) else vow[p]
+            if (onset in ["W", "Y", "SH", "CH", "JH", "ZH"] or (i and phones[i - 1] == "Y")) and not (
+                onset in ("CH", "JH", "ZH") and v == "에"
+            ):
                 v = (
                     {
                         "아": "와",
@@ -180,12 +232,18 @@ def english(word):
                 chr(ord(v[0]) + (initials.index(cons.get(onset, "ㅇ")) - 11) * 588)
                 + v[1:]
             )
-            onset = None
+            # CMU combines the vowel and R in ER. Before another vowel,
+            # carry that R over as the onset of the following syllable.
+            onset = "R" if p == "ER" and nxt in vow else None
         elif p not in cons:
             return word
-        elif nxt in vow:
+        elif nxt in vow or (nxt == "Y" and i + 2 < len(phones) and phones[i + 2] in vow):
+            if p == "L" and out:
+                out = close(out, "ㄹ", "")
             onset = p
         elif p == "R":
+            if i and phones[i - 1] in ("IH", "IY", "EH", "UH"):
+                out += "어"
             continue
         elif p in ["M", "N", "NG", "L", "P", "K"]:
             out = close(
@@ -354,8 +412,76 @@ def _romaji_line(line, lang):
     return words
 
 
+def reading_input(text):
+    # All language detection and tokenization use the same normalized copy.
+    # Ignore invisible separators and variation selectors within Japanese words.
+    text = re.sub(r"(?<=[" + _jp_chars + r"])[\u200b\ufeff\ufe00-\ufe0f\U000e0100-\U000e01ef]+", "", text)
+    text = unicodedata.normalize("NFKC", text)
+    return re.sub(r"[À-ž]", lambda m: unicodedata.normalize("NFD", m[0])[0], text)
+
+
+_english_run = re.compile(r"[A-Za-z]+(?:['’][A-Za-z]+)*['’]?(?:[ \t]+[A-Za-z]+(?:['’][A-Za-z]+)*['’]?)+")
+
+
+def sung_english(match):
+    """Use neighboring words only within the same unbroken English phrase."""
+    parts = re.split(r"([ \t]+)", match[0])
+    words = [w.lower() for w in parts[::2]]
+    for i, word in enumerate(words):
+        before = words[i - 1] if i else ""
+        after = words[i + 1] if i + 1 < len(words) else ""
+        if word == "i" and after == "just":
+            sound = "아"
+        elif word == "just" and after and after[0] not in "aeiou":
+            sound = "저스ㅌ"
+        elif word == "fall" and after in ("in", "into"):
+            sound = "풜"
+        elif word == "love" and before == "in":
+            sound = "럽"
+        else:
+            sound = english(parts[2 * i])
+        parts[2 * i] = sound
+    # Across a word boundary a final vowel + t/d can become a light flap.
+    # Keep punctuation, pauses and stressed content words as separate syllables.
+    for i, (first, second) in enumerate(zip(words, words[1:])):
+        if second not in {"it", "in", "on", "up", "out", "off", "us", "at", "over"}:
+            continue
+        phones = _pronunciations().get(first, b"").decode().split()
+        if len(phones) < 2 or phones[-1] not in {"T", "D"} or phones[-2].rstrip("012") not in vow:
+            continue
+        left, right = parts[2*i], parts[2*i+2]
+        if not left or not right or not "아" <= right[0] <= "잏":
+            continue
+        if left.endswith(("트", "드")):
+            left = left[:-1]
+        elif "가" <= left[-1] <= "힣" and (ord(left[-1]) - 44032) % 28 in (7, 19, 25):
+            left = left[:-1] + chr(ord(left[-1]) - (ord(left[-1]) - 44032) % 28)
+        else:
+            continue
+        parts[2*i:2*i+3] = [left, "", chr(ord(right[0]) - 6*588) + right[1:]]
+    return "".join(parts)
+
+
+def hangul_only(sound):
+    # A single output boundary for every language and display mode.
+    result = []
+    for ch in sound:
+        if "가" <= ch <= "힣" or "ㄱ" <= ch <= "ㅣ" or "ᄀ" <= ch <= "ᇿ":
+            result.append(ch)
+        elif ch.isdecimal():
+            result.append("영일이삼사오육칠팔구"[int(ch)])
+        elif ch.isascii() and ch.isalpha():
+            result.append(_letters[ch.lower()])
+        elif ch.isspace() or unicodedata.category(ch).startswith("P"):
+            result.append(ch)
+        else:
+            result.append("…")
+    return re.sub("…+", "…", "".join(result)).strip()
+
+
 def captions(lines, lang="auto"):
-    jp = lang == "ja" or (lang == "auto" and re.search("[ぁ-ヿ]", " ".join(lines)))
+    normalized = [reading_input(line) for line in lines]
+    jp = lang == "ja" or (lang == "auto" and re.search("[ぁ-ヿ]", " ".join(normalized)))
 
     def segment(m):
         w = m[0]
@@ -364,19 +490,19 @@ def captions(lines, lang="auto"):
         return japanese(w) if jp or re.search("[ぁ-ヿ]", w) else chinese(w)
 
     results = []
-    decoded = [_romaji_line(line, lang) for line in lines]
+    decoded = [_romaji_line(line, lang) if not _unread.search(line) else None for line in normalized]
     romanized_track = sum(bool(x) for x in decoded) >= 2
-    for s, words in zip(lines, decoded):
-        if not words and romanized_track:
-            words = _romaji_line(s, "ja")
+    for s, words, source in zip(lines, decoded, normalized):
+        if not words and romanized_track and not _unread.search(source):
+            words = _romaji_line(source, "ja")
         if words:
             kana_text = _latin.sub(
                 lambda m: "".join(
                     chr(ord(c) - 96) if "ァ" <= c <= "ヶ" else c for c in _decode(m[0])
                 ),
-                s,
+                source,
             )
-            sound = _latin.sub(lambda m: katakana(_decode(m[0])), s)
+            sound = _latin.sub(lambda m: katakana(_decode(m[0])), source)
             # Join short particles without swallowing punctuation or line boundaries.
             parts = re.split(r"(\s+)", sound)
             if len(parts) == len(words) * 2 - 1:
@@ -384,10 +510,11 @@ def captions(lines, lang="auto"):
                     if word in _particles:
                         parts[2 * i - 1] = ""
                 sound = "".join(parts)
-            results.append(dict(text=kana_text, reading=sound, romanized=True))
+            results.append(dict(text=kana_text, reading=hangul_only(sound), romanized=True))
             continue
-        sound = re.sub(r"[A-Za-z]+(?:['’][A-Za-z]+)*|[ぁ-ヿ㐀-鿿々]+", segment, s)
-        results.append(dict(text=s, reading=sound if sound != s else ""))
+        sound = _segments.sub(segment, _english_run.sub(sung_english, source))
+        sound = hangul_only(sound)
+        results.append(dict(text=s, reading=sound if sound != source and sound.strip("… ") else ""))
     return results
 
 

@@ -1,4 +1,4 @@
-"""A click-through, no-activate, per-pixel alpha window on the active monitor."""
+"""A click-through, no-activate, per-pixel alpha window on the selected monitor."""
 
 import ctypes as c
 from ctypes import wintypes as w
@@ -20,6 +20,7 @@ class MonitorInfo(c.Structure):
         ("bounds", w.RECT),
         ("work", w.RECT),
         ("flags", w.DWORD),
+        ("device", w.WCHAR * 32),
     ]
 
 
@@ -48,7 +49,8 @@ class Blend(c.Structure):
     ]
 
 
-monitor_at = fn(user, "MonitorFromPoint", w.HANDLE, w.POINT, w.DWORD)
+MonitorCallback = c.WINFUNCTYPE(w.BOOL, w.HANDLE, w.HDC, c.POINTER(w.RECT), w.LPARAM)
+enum_monitors = fn(user, "EnumDisplayMonitors", w.BOOL, w.HDC, c.POINTER(w.RECT), MonitorCallback, w.LPARAM)
 monitor_info = fn(user, "GetMonitorInfoW", w.BOOL, w.HANDLE, c.POINTER(MonitorInfo))
 create = fn(
     user,
@@ -110,16 +112,48 @@ def required(value):
     return value
 
 
+def monitors():
+    screens = []
+
+    @MonitorCallback
+    def collect(handle, dc, rect, data):
+        info = MonitorInfo(c.sizeof(MonitorInfo))
+        if monitor_info(handle, c.byref(info)):
+            screens.append((handle, info))
+        return True
+
+    required(enum_monitors(None, None, collect, 0))
+    if not screens:
+        raise RuntimeError("연결된 모니터를 찾지 못했어요.")
+    return sorted(screens, key=lambda item: (not (item[1].flags & 1), item[1].device))
+
+
+def display_list():
+    return [
+        dict(id=info.device.split("\\")[-1], primary=bool(info.flags & 1),
+             width=info.bounds.right - info.bounds.left,
+             height=info.bounds.bottom - info.bounds.top)
+        for _, info in monitors()
+    ]
+
+
+def target_display(selected):
+    screens = monitors()
+    for handle, info in screens:
+        if info.device.split("\\")[-1] == selected:
+            return handle, info
+    return screens[0]
+
+
 class LayeredWindow:
     hwnd = dc = mem = bmp = old = None
 
+    def __init__(self, display):
+        self.display = display
+
     def __enter__(self):
         try:
-            point = w.POINT()
-            user.GetCursorPos(c.byref(point))
-            mon = monitor_at(point, 2)
-            info = MonitorInfo(c.sizeof(MonitorInfo))
-            required(monitor_info(mon, c.byref(info)))
+            mon, info = self.display
             area = info.work
             xdpi, ydpi = w.UINT(96), w.UINT(96)
             try:

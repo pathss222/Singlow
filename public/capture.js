@@ -29,7 +29,8 @@ export async function sample(source, signal, onStart) {
     if (!track) throw Error('소리가 공유되지 않았어요. 브라우저 탭을 고르고 오디오 공유를 켜 주세요.')
     onStart()
     const src = ctx.createMediaStreamSource(stream)
-    const buffer = new Float32Array(ctx.sampleRate * 8)
+    const seconds = 5
+    const buffer = new Float32Array(ctx.sampleRate * seconds)
     let length = 0,
       start
     processor = ctx.createScriptProcessor(4096, 1, 1)
@@ -54,7 +55,7 @@ export async function sample(source, signal, onStart) {
       src.connect(processor)
       processor.connect(ctx.destination)
     })
-    const offline = new OfflineAudioContext(1, 128000, 16000)
+    const offline = new OfflineAudioContext(1, 16000 * seconds, 16000)
     const copy = offline.createBuffer(1, buffer.length, ctx.sampleRate)
     copy.copyToChannel(buffer, 0)
     const node = offline.createBufferSource()

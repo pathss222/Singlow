@@ -66,7 +66,7 @@ class TestVocals(unittest.TestCase):
         for rate in (44100, 48000):
             stereo = (
                 np.interp(
-                    np.arange(20 * rate) * 16000 / rate, np.arange(len(source)), source
+                    np.arange(20 * rate, dtype=np.float64) * 16000 / rate, np.arange(len(source)), source
                 )
                 .astype("<i2")
                 .repeat(2)

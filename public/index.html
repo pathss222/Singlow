@@ -11,14 +11,19 @@
   <body>
     <main id="app">
       <header>
-        <div class="logo">
+        <button class="logo" id="reload" title="Singlow 새로고침" aria-label="Singlow 새로고침">
           <svg viewBox="0 0 40 40" aria-hidden="true">
             <path d="M4 17v6M12 10v20M20 4v32M28 12v16M36 16v8" /></svg
           >Singlow
-        </div>
-        <button id="search" class="pill">
-          <i data-icon="search"></i><span>노래 제목 또는 아티스트 검색</span><kbd>/</kbd>
         </button>
+        <div class="row song-search">
+          <button id="search" class="pill" aria-label="노래 검색">
+            <i data-icon="search"></i><span>노래 제목 또는 아티스트 검색</span><kbd>/</kbd>
+          </button>
+          <button id="coverSearch" class="pill" hidden title="재생 중인 영상에서 원곡 찾기">
+            <i data-icon="music-2"></i>커버곡 찾기
+          </button>
+        </div>
         <div class="row actions">
           <button class="pill primary" id="listen">
             <i data-icon="monitor-speaker"></i><span>탭 소리 인식</span>
@@ -79,6 +84,10 @@
             <button id="offset" title="싱크 초기화">0.0초</button>
             <button id="plus" title="자막 0.5초 빠르게" aria-label="자막 0.5초 빠르게">
               <i data-icon="plus"></i>
+            </button>
+            <button id="resync" hidden title="현재 재생 위치에 자막 다시 맞추기" aria-label="싱크 다시 맞추기">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2 7M3 4v7h7"/></svg>
+              <b>다시 맞추기</b>
             </button>
           </div>
           <div class="transport row">

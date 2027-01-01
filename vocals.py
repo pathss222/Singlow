@@ -100,11 +100,11 @@ class VocalMonitor:
     def start(self):
         threading.Thread(target=self._run, name="Singlow vocals", daemon=True).start()
 
-    def sample(self, cancel):
-        """Share the open stream with the ordinary eight-second recognition."""
+    def sample(self, cancel, seconds=5):
+        """Share the open stream with song recognition."""
         from desktop import downmix
 
-        goal = self.rate * self.channels * 2 * 8
+        goal = self.rate * self.channels * 2 * seconds
         tap = queue.Queue(maxsize=64)
         data = bytearray()
         deadline = time.monotonic() + 12

@@ -68,3 +68,15 @@ assert.equal(additionalTime(intro, 6.5, 0.5, false), 0)
 assert.equal(additionalTime({ cue: 16 }, 14.25, 0.5), 0)
 assert.equal(additionalTime({ cue: 16 }, 15.25, 0.5), -1.25)
 console.log('Early and delayed vocal entry, mid-song guard PASS')
+const { nextPhrase } = await import('../public/interlude.js')
+const cues = [{time: 58, text: 'A'}, {time: 61, text: 'B'}]
+assert.equal(nextPhrase(cues, 60.8, 2.6, 0), null)
+const remix = nextPhrase(cues, 60.8, 2.6, 0, true)
+assert.equal(remix.cue, 61)
+assert.equal(additionalTime(remix, 76.5, 0.5), 15)
+for (const separator of ['l', 'I', '|', '/']) {
+  const title = '제육감 [第六感 ' + separator + ' Reol] / 시즈키 토아(Shizuki Toa) Cover'
+  assert.deepEqual(mediaQuery({title}).parts, ['第六感', 'Reol'])
+}
+assert.deepEqual(mediaQuery({ title: '제육감 THE SIXTH SENSE (Reol) / Hebi. Remix cover' }).parts, ['제육감', 'Reol'])
+assert.deepEqual(mediaQuery({ title: '토키노 메리 - 어른(최예근 밴드) Live cover.' }).parts, ['어른','최예근 밴드'])

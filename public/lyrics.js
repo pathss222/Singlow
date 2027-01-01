@@ -3,17 +3,27 @@ export function parse(text, duration) {
   const shift = Number(text.match(/\[offset:\s*([+-]?\d+)\]/i)?.[1] || 0) / 1000
   let lines = [],
     plain = []
-  for (let row of text.split(/\r?\n/)) {
-    const content = row
-      .replace(stamp, '')
-      .replace(/<\d+:\d+(?:\.\d+)?>/g, '')
-      .trim()
-    if (!content || /^\[.*\]$/.test(content)) continue
-    plain.push(content)
-    for (let m of row.matchAll(stamp)) {
-      const time = Number(m[1]) * 60 + Number(m[2]) + Number('0.' + (m[3] || 0)) - shift
-      lines.push({ time: Math.max(0, time), text: content })
+  const breaks = []
+  for (let row of text.split(/\r\n?|\n/)) {
+    // Some exports put several timed phrases on one physical line.
+    // Consecutive timestamps without text are repeats of the same phrase.
+    const times = [...row.matchAll(stamp)]
+    if (!times.length) {
+      const value = row.trim()
+      if (value && !/^\[.*\]$/.test(value)) plain.push(value)
+      continue
     }
+    const pending = []
+    for (const [i, m] of times.entries()) {
+      const time = Number(m[1]) * 60 + Number(m[2]) + Number('0.' + (m[3] || 0)) - shift
+      pending.push(Math.max(0, time))
+      const content = row.slice(m.index + m[0].length, times[i+1]?.index)
+        .replace(/<\d+:\d+(?:\.\d+)?>/g, '').trim()
+      if (!content || /^\[.*\]$/.test(content)) continue
+      for (const at of pending) lines.push({ time: at, text: content })
+      pending.length = 0
+    }
+    breaks.push(...pending)
   }
   const synced = lines.length > 0
   duration = Number(duration) || 0
@@ -26,6 +36,17 @@ export function parse(text, duration) {
   const kana = (line) => Number(/[ぁ-ヿ]/.test(line.text))
   lines.sort((a, b) => a.time - b.time || kana(b) - kana(a))
   lines = lines.filter((l, i) => i === 0 || l.time !== lines[i - 1].time)
+  if (synced && breaks.length) {
+    breaks.sort((a, b) => a - b)
+    let j = 0
+    lines = lines.flatMap((line, i, all) => {
+      while (j < breaks.length && breaks[j] <= line.time) j++
+      const end = all[i + 1]?.time ?? duration
+      if (end - breaks[j] >= 1.5 && breaks[j] - line.time >= 0.5)
+        return [line, { time: breaks[j], text: '♪ ♪ ♪' }]
+      return [line]
+    })
+  }
   const last = lines.at(-1).time
   duration = duration > last ? duration : last + 5
   if (lines[0].time > 0.7) lines.unshift({ time: 0, text: '♪ ♪ ♪' })
