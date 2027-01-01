@@ -17,10 +17,21 @@ export function parse(text, duration) {
     for (const [i, m] of times.entries()) {
       const time = Number(m[1]) * 60 + Number(m[2]) + Number('0.' + (m[3] || 0)) - shift
       pending.push(Math.max(0, time))
-      const content = row.slice(m.index + m[0].length, times[i+1]?.index)
-        .replace(/<\d+:\d+(?:\.\d+)?>/g, '').trim()
-      if (!content || /^\[.*\]$/.test(content)) continue
-      for (const at of pending) lines.push({ time: at, text: content })
+      const fragment = row.slice(m.index + m[0].length, times[i+1]?.index)
+      const tag=/<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>/g
+      const content=fragment.replace(tag,'').trim()
+      if (!content) continue
+      for (const at of pending) {
+        const line={time:at,text:content}
+        const words=[...fragment.matchAll(tag)].map(mark=>({
+          time: Number(mark[1])*60+Number(mark[2])+Number('0.'+(mark[3]||0))-shift+at-time,
+          index: Math.min(content.length,fragment.slice(0,mark.index).replace(tag,'').trimStart().length)
+        }))
+        if(words.length && words[0].index>0)words.unshift({time:at,index:0})
+        if(words.length>1 && words.every((w,j)=>w.time>=at-.05 && (!j || w.time>=words[j-1].time && w.index>words[j-1].index)))
+          line.words=words
+        lines.push(line)
+      }
       pending.length = 0
     }
     breaks.push(...pending)
@@ -62,4 +73,50 @@ export function position(lines, time, motion = 250) {
   const lead = Math.min(0.5, lines[index + 1]?.time - lines[index].time)
   const t = gap < lead ? Math.min(1, (lead - gap) / Math.min(lead, motion / 1000)) : 0
   return { index, progress: t * t * (3 - 2 * t) }
+}
+
+// Estimate LRC seconds per second of playback. Never infer tempo from runtime:
+// intros, instrumental breaks and video credits also change the duration.
+export class PhraseClock {
+  samples = []
+  tempo = 1
+  shift = 0
+  observe(at, target, variable) {
+    if(Array.isArray(target)){
+      const last=this.samples.at(-1)
+      const expected=last && at>last.at && at-last.at<12
+        ? last.target+(at-last.at)*this.tempo : at*this.tempo+this.shift
+      const distance=t=>Math.abs(t-expected)
+      const choices=target.filter(Number.isFinite).sort((a,b)=>distance(a)-distance(b))
+      if(choices.length>1 && (distance(choices[0])>15 || distance(choices[1])-distance(choices[0])<2))return false
+      target=choices[0]
+    }
+    if(!Number.isFinite(at) || !Number.isFinite(target) || at < 0 || target < 0)return false
+    const error = target - (at*this.tempo + this.shift)
+    if(Math.abs(error)>40)return false
+    const last=this.samples.at(-1)
+    if(last && (at-last.at>12 || at<=last.at || target-last.target<1 ||
+        Math.abs(target-last.target-(at-last.at)*this.tempo)>1.05+(variable ? .25 : 0)*(at-last.at)))
+      this.samples=[]
+    this.samples.push({at,target})
+    this.samples=this.samples.slice(-7)
+    if(this.samples.length<2)return false
+    const mean=key=>this.samples.reduce((s,p)=>s+p[key],0)/this.samples.length
+    const x=mean('at'), y=mean('target')
+    let tempo=this.tempo
+    if(variable && this.samples.length>=3 && at-this.samples[0].at>=10){
+      const slope=this.samples.reduce((s,p)=>s+(p.at-x)*(p.target-y),0) /
+        this.samples.reduce((s,p)=>s+(p.at-x)**2,0)
+      if(slope<.75 || slope>1.3 || this.samples.some(p=>Math.abs(p.target-y-slope*(p.at-x))>.8)){
+        this.samples=this.samples.slice(-2)
+        return false
+      }
+      tempo=Math.abs(slope-1)<.015 ? 1 : slope
+    }
+    const shift=y-tempo*x
+    if(Math.abs(tempo-this.tempo)<.012 && Math.abs(at*(tempo-this.tempo)+shift-this.shift)<.65)return false
+    this.tempo=tempo
+    this.shift=shift
+    return true
+  }
 }

@@ -42,8 +42,8 @@ class VocalGate:
                 lookback = 0.45 if strong >= 2 else 0.75
                 return dict(kind="voice", age=now - hits[0] + lookback)
         elif not self.intro_checked and len(self.recent) == self.recent.maxlen:
-            self.intro_checked = True
             if not sustained:
+                self.intro_checked = True
                 self.waiting = True
                 return dict(kind="intro", age=now - self.recent[0][0] + 0.975)
         elif not self.waiting and self.last_voice is not None:
@@ -116,7 +116,7 @@ class PhraseIndex:
         if re.search("[ぁ-ヿ]", raw) and self.lang == "zh":
             self.lang = "ja"
 
-    def locate(self, heard):
+    def locate(self, heard, alternatives=False):
         from reading import convert
         raw = compact(heard)
         if len(raw) < (10 if raw.isascii() else 6):
@@ -143,9 +143,15 @@ class PhraseIndex:
         if not candidates:
             return
         score, stamp = max(candidates)
-        if any(abs(t-stamp) > 2 and s >= score-.09 for s, t in candidates):
-            return
-        return stamp
+        matches = []
+        for quality, t in sorted(candidates, reverse=True):
+            if quality < score-.09:
+                break
+            if all(abs(t-other)>2 for other in matches):
+                matches.append(t)
+        if alternatives:
+            return matches[:12] if len(matches)<=12 else None
+        return stamp if len(matches)==1 else None
 
 
 _model_lock = threading.Lock()
@@ -208,16 +214,30 @@ class VocalMonitor:
                 self.index = PhraseIndex(self.phrases)
                 self.phrases = True
             mono = np.frombuffer(data, dtype="<i2").reshape(-1, self.channels).mean(axis=1)
+            def report(reason):
+                if not self.stop.is_set() and generation==self.generation:
+                    self.emit(dict(kind="phraseStatus",reason=reason,age=0))
             if np.max(np.abs(mono)) < 80 or self.stop.is_set():
-                return
+                return report("quiet")
             audio = np.interp(np.arange(96000)*self.rate/16000, np.arange(len(mono)), mono)
             segments = transcribe((audio/32768).astype(np.float32), self.index.lang)
-            if self.stop.is_set() or generation != self.generation or not segments:
+            if self.stop.is_set() or generation != self.generation:
                 return
-            stamp = self.index.locate(" ".join(text for _, text in segments))
+            if not segments:
+                return report("unclear")
+            # Recheck individual segments if an unrelated fragment masks a good match.
+            start=segments[0][0]
+            stamp=self.index.locate(" ".join(text for _,text in segments),alternatives=True)
+            if stamp is None and len(segments)>1:
+                for start,part in sorted(segments,key=lambda s:len(s[1]),reverse=True)[:3]:
+                    stamp=self.index.locate(part,alternatives=True)
+                    if stamp is not None:break
+            if stamp is None:
+                return report("unmatched")
             age = time.monotonic() - end
-            if stamp is not None and age < 3 and not self.stop.is_set():
-                self.emit(dict(kind="phrase", target=stamp, age=6-segments[0][0]+age))
+            if age>6:return report("slow")
+            if not self.stop.is_set() and generation==self.generation:
+                self.emit(dict(kind="phrase", target=stamp[0], targets=stamp, age=6-start+age))
         except Exception:
             self.phrases = None
             if not self.stop.is_set():
@@ -341,6 +361,9 @@ class VocalMonitor:
             score = detector.score(data[: detector.block])
             del data[: detector.hop]
             change = self.gate.observe(score, frame_end)
+            if getattr(self,"meter_enabled",None) and self.meter_enabled() and not self.stop.is_set():
+                active = not self.gate.waiting and self.gate.last_voice is not None and frame_end-self.gate.last_voice < .6
+                self.emit(dict(kind="meter",voice=active,age=0))
             if change and not self.stop.is_set():
                 change["age"] += max(0, time.monotonic() - frame_end)
                 self.emit(change)

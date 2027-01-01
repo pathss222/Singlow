@@ -37,3 +37,12 @@ export function additionalTime(hold, now, latency, automatic = true) {
   if (automatic && delay < -0.45 && delay >= (hold.intro ? -8 : -2)) return delay
   return delay > 0.35 ? delay : 0
 }
+
+// A confirmed break belongs to this performance, even over dense source lyrics.
+export function detectedBreak(lines, now, age, offset, tempo, duration) {
+  const start = Math.max(0, now-age)
+  const next = lines.findIndex(l => l.time > (start+.15)*tempo+offset && /[\p{L}\p{N}]/u.test(l.text))
+  const cue = next < 0 ? duration : (lines[next].time-offset)/tempo
+  return {detected:true, intro:next>=0 && !lines.slice(0,next).some(l=>/[\p{L}\p{N}]/u.test(l.text)),
+    limit:Math.max(0,Math.min(now,cue-.51)), cue, grace:duration-cue}
+}

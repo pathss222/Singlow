@@ -171,7 +171,7 @@ export const styleControls = `
     <label class="field switch-field"><span>추가 가사 검색<small>기본 검색에서 가사를 찾지 못하면 나무위키에서 곡명과 가수 이름으로 검색해요.</small></span><input id="wikiLookup" type="checkbox"></label>
     <label class="field switch-field"><span>자동 업데이트<small>앱을 켤 때 GitHub에서 새 버전을 확인하고 다음 실행 때 적용해요.</small><small id="updateStatus"></small></span><input id="autoUpdate" type="checkbox"></label>
     <label class="field switch-field"><span>자동 싱크 · 베타<small>커버곡의 보컬을 감지해 첫 가사와 간주 뒤의 시작 시점을 맞춰요.</small></span><input id="vocalSync" type="checkbox"></label>
-    <label class="field switch-field"><span>발음 기반 실시간 싱크 · 베타<small>PC에서 재생 소리를 6초씩 분석해 가사와 대조해요. CPU 사용량이 늘 수 있어요.</small></span><input id="phraseSync" type="checkbox"></label>
+    <label class="field switch-field"><span>발음 기반 실시간 싱크 · 베타<small>재생 중에도 켤 수 있어요. PC에서 6초씩 듣고 두 구절 이상 일치하면 위치를 보정해요. 간주에는 가사를 멈춰요. CPU 사용량이 늘 수 있어요.</small><small id="phraseState" role="status"></small></span><input id="phraseSync" type="checkbox"></label>
     <label class="field switch-field"><span>배경에 맞춰 투명 자막 색 조절<small>기기에서만 밝기를 확인해요. 끄면 지정한 색을 유지해요.</small></span><input id="contrast" type="checkbox"></label>`
         : ''
     }</div>

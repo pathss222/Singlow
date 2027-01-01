@@ -9,6 +9,7 @@ from wiki import key
 
 ARTIST_NAMES = (
     ("스텔라이브", "StelLive", "Stel Live"),
+    ("Christopher", "크리스토퍼"),
     ("Aseri", "아세리"),
     ("BTS", "방탄소년단", "방탄", "防弾少年団", "Bangtan Boys", "비티에스"),
     ("최예근 밴드", "최예근", "Choi Ye Geun Band", "Choi Ye Geun"),

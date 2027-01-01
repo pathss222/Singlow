@@ -1389,7 +1389,7 @@ footer :disabled {
   flex: 1; border: 1px solid #ffffff28; border-radius: 13px; padding: 10px 12px;
   min-height: 42px; white-space: normal; font-size: 14px;
 }
-.shelfTabs [aria-pressed=true], #lyricTools button:hover, #all.editing button:hover {
+.shelfTabs [aria-pressed=true], #lyricTools button[aria-pressed=true], #lyricTools button:hover, #all.editing button:hover {
   background: #c5d6ff23; color: #f2edff;
 }
 .shelfRow { display: grid; grid-template-columns: minmax(0,1fr) 36px 38px; gap: 7px; }

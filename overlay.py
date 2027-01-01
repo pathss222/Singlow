@@ -205,18 +205,19 @@ class Renderer:
                 boundary = at
                 break
             shift = delta
-        t = clock + state["offset"] + shift
+        tempo = state.get("tempo",1)
+        t = clock * tempo + state["offset"] + shift
         i = max(0, bisect.bisect_right(times, t) - 1)
         next_time = times[i + 1] if i + 1 < len(times) else float("inf")
         lead = min(0.5, next_time - times[i])
         motion = min(lead, state.get("motion", 250) / 1000)
         u = min(1, max(0, (lead - (next_time - t)) / max(0.001, motion)))
-        p = u * u * (3 - 2 * u)
+        p = 0 if limit is not None and clock >= limit else u * u * (3 - 2 * u)
         # A static phrase stays in the compositor until the next transition.
         wait = (
             max(
                 0.001,
-                min(next_time - t - (0 if u == 1 else lead), state["duration"] - clock, boundary - clock)
+                min((next_time - t - (0 if u == 1 else lead))/tempo, state["duration"] - clock, boundary - clock)
                 / rate,
             )
             if state["playing"] and (limit is None or clock < limit)
@@ -262,7 +263,7 @@ class Renderer:
                     alternate["outline"], state.get("weight", 2), state.get("shadow", False), state.get("font",""), state.get("reverseText",False),
                 )
                 pair = Image.blend(pair, other, contrast)
-            y = mid + step * (-0.82 * p, 1 - p, 1 + 0.32 * (1 - p))[n]
+            y = mid + step * (-p, 1 - p, 2 - p)[n]
             z = (1 - 0.25 * p, 0.64 + 0.36 * p, 0.64)[n]
             # Keep font size identical with shadows on and off.
             z *= min(1, height * 0.455 / max(1, pair.height - extra))
@@ -348,7 +349,7 @@ class Captions:
                                 renderer = Renderer(window.width, window.height, window.dpi)
                                 signature = key
                                 due = sample_at = 0.0
-                                bright = None
+                                bright = candidate = None
                                 fade = ContrastFade()
                                 changed = True
                     if changed:
@@ -367,7 +368,7 @@ class Captions:
                         self._update.wait(.08)
                         continue
                     if not state.get("contrast"):
-                        bright = None
+                        bright = candidate = None
                         sample_at = 0
                     elif (
                         (window.visible or changed)
@@ -378,9 +379,12 @@ class Captions:
                         mode = bright_background(
                             window.brightness(renderer.content_height(state)), bright
                         )
-                        changed |= mode != bright
-                        bright = mode
-                        sample_at = now + 0.4
+                        # Reject a single bright flash in a video or window transition.
+                        if bright is None or candidate == mode:
+                            changed |= mode != bright
+                            bright = mode
+                        candidate = mode
+                        sample_at = now + (0.22 if bright != mode else 0.4)
                         now = time.monotonic()
                     if changed or now >= due:
                         amount = fade.value(bright, now) if state.get("fade",True) else float(bool(bright))

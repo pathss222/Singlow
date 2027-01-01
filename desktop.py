@@ -277,6 +277,7 @@ class WindowsTools:
             if self._tray:self._tray.Dispose()
         def removed():
             self._keys.configure({})
+        self._reveal=show
         window.events.shown+=setup
         window.events.closing+=closing
         window.events.closed+=removed
@@ -581,12 +582,14 @@ class Bridge(WindowsTools):
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._captions = None
+        self._caption_lock = threading.Lock()
         self._watch_lock = threading.Lock()
         self._watch_stop = threading.Event()
         self._watch_id = -1
         self._media_identity = None
         self._control_lock = threading.Lock()
         self._recognition_wait = threading.Event()
+        self._practice_meter = False
         self._vocal_id = -1
         self._vocals = None
         self._retry_device = None
@@ -845,6 +848,9 @@ class Bridge(WindowsTools):
                 return False
             return control(identity, action, seconds, valid)
 
+    def practice_meter(self, enabled):
+        self._practice_meter = enabled is True
+
     def watch_vocals(self, token, enabled, selected="", waiting=False, phrases=None):
         from vocals import VocalMonitor
 
@@ -864,6 +870,7 @@ class Bridge(WindowsTools):
                 self._vocals = None
             if enabled:
                 self._vocals = VocalMonitor(selected, waiting, emit, phrases)
+                self._vocals.meter_enabled = lambda: self._practice_meter
                 self._vocals.start()
 
     def _end_watch(self):
@@ -933,26 +940,97 @@ class Bridge(WindowsTools):
 
     def overlay(self, state):
         from overlay import Captions
-
-        if self._captions is not None:
-            self._captions.set_state(state)
-            return
-        captions = Captions()
-        captions.start(state)
-        self._captions = captions
+        with self._caption_lock:
+            if self._captions is None:
+                captions = Captions()
+                captions.start(state)
+                self._captions = captions
+            else:
+                self._captions.set_state(state)
 
     def update_overlay(self, state):
-        captions = self._captions
-        if captions is not None:
-            captions.set_state(state)
+        with self._caption_lock:
+            if self._captions is not None:
+                self._captions.set_state(state)
 
     def hide_overlay(self):
-        if self._captions:
-            self._captions.stop()
-            self._captions = None
+        with self._caption_lock:
+            if self._captions:
+                self._captions.stop()
+                self._captions = None
+
+
+def claim_window(name=r"Local\Singlow.Desktop.Show.v1"):
+    # A named auto-reset event also queues launches during app startup.
+    create=kernel.CreateEventW
+    create.argtypes=[c.c_void_p,w.BOOL,w.BOOL,w.LPCWSTR]
+    create.restype=w.HANDLE
+    kernel.SetEvent.argtypes=[w.HANDLE]
+    kernel.WaitForSingleObject.argtypes=[w.HANDLE,w.DWORD]
+    event=create(None,False,False,name)
+    result=c.get_last_error()
+    if not event:
+        raise c.WinError(result)
+    if result==183:
+        try:
+            if not kernel.SetEvent(event):
+                raise c.WinError(c.get_last_error())
+        finally:
+            kernel.CloseHandle(event)
+        return None
+    return event
+
+
+def startup_help(error, root):
+    if not any(key in error.lower() for key in ("python.runtime","clr_loader","pythonnet","no module named 'clr'")):
+        return "Singlow를 시작하지 못했어요. 아래 진단 파일을 확인해 주세요.", ""
+    import base64, csv, platform
+    lib=root/"Lib"/"site-packages"
+    dll=lib/"pythonnet"/"runtime"/"Python.Runtime.dll"
+    info=[platform.platform(),sys.version,str(dll)]
+    retry="공식 ZIP을 다시 받아 새 폴더에 모두 압축 풀기 후 실행해 주세요."
+    try:
+        digest=hashlib.sha256(dll.read_bytes()).digest()
+        info.append("sha256="+digest.hex())
+    except OSError as exc:
+        return "Python.Runtime.dll을 읽을 수 없어요. "+retry,str(exc)
+    try:
+        record=next(lib.glob("pythonnet-*.dist-info/RECORD"))
+        with record.open(encoding="utf8") as f:
+            expected=next(row[1] for row in csv.reader(f) if row[0].endswith("/Python.Runtime.dll"))
+        if expected.startswith("sha256=") and expected[7:]!=base64.urlsafe_b64encode(digest).decode().rstrip("="):
+            return "Python.Runtime.dll이 손상됐어요. "+retry,"\n".join(info)
+    except (StopIteration,OSError,ValueError,IndexError):
+        info.append("RECORD unavailable")
+    try:
+        zone=Path(str(dll)+":Zone.Identifier").read_bytes()
+        if re.search(rb"ZoneId=[34]",zone):
+            info.append("Internet zone")
+            return ("Windows가 다운로드한 DLL로 표시했어요. 공식 배포본인지 확인한 뒤 ZIP 속성에 ‘차단 해제’가 있으면 적용하고 새 폴더에 모두 압축 풀기 후 실행해 주세요.", "\n".join(info))
+    except OSError:
+        pass
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE,r"SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full") as key:
+            info.append(".NET Release="+str(winreg.QueryValueEx(key,"Release")[0]))
+    except OSError:
+        info.append(".NET Release unavailable")
+    return "Windows .NET과의 연결에 실패했어요. 새 로컬 폴더에 모두 압축 풀기 후에도 반복되면 아래 진단 파일을 보내 주세요.", "\n".join(info)
 
 
 def run():
+    event=claim_window()
+    if event is None:
+        return
+    stop=threading.Event()
+    try:
+        _run_window(event,stop)
+    finally:
+        stop.set()
+        kernel.CloseHandle(event)
+
+
+def _run_window(event,stop):
     import uvicorn
     import webview
 
@@ -993,6 +1071,15 @@ def run():
         background_color="#171c25",
     )
     bridge._attach(window)
+    def listen():
+        while not stop.wait(.2):
+            if kernel.WaitForSingleObject(event,0)==0:
+                bridge._reveal()
+    listener=threading.Thread(target=listen,daemon=True)
+    def ready():
+        if listener.ident is None:
+            listener.start()
+    window.events.shown+=ready
     window.events.closed += bridge._end_watch
     window.events.closed += bridge.cancel
     window.events.closed += bridge.hide_overlay
@@ -1001,6 +1088,8 @@ def run():
             gui="edgechromium", icon=str(updater.BASE / "singlow.ico")
         )
     finally:
+        stop.set()
+        if listener.ident is not None:listener.join(1)
         bridge._end_watch()
         bridge.cancel()
         bridge.hide_overlay()
@@ -1026,10 +1115,11 @@ if __name__ == "__main__":
         error = traceback.format_exc()
         path = Path(os.environ["LOCALAPPDATA"]) / "Singlow"
         path.mkdir(exist_ok=True)
-        (path / "startup.txt").write_text(error, encoding="utf8")
+        message,details=startup_help(error,Path(sys.executable).parent)
+        (path / "startup.txt").write_text(error+"\n"+details, encoding="utf8")
         ctypes.windll.user32.MessageBoxW(
             0,
-            f"압축을 모두 풀고 Edge WebView2 런타임을 확인해 주세요.\n{error[-280:]}\n{path}\\startup.txt",
+            f"{message}\n\n{path}\\startup.txt",
             "Singlow",
             16,
         )

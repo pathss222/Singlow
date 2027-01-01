@@ -50,7 +50,9 @@
 #anchorDot {position:absolute;transform:translate(-50%,-50%);touch-action:none;cursor:grab;background:#455574;color:#fff}
 .line .original,.line .hangul,.tone-preview,#all button {font-family:var(--custom-font,Pretendard),sans-serif}
 .reverseText .line {display:flex;flex-direction:column-reverse}
-.softFade #stage .line {transition:opacity .15s ease;}
+/* The lyric animation already computes opacity every frame. New rows must not
+   animate from their initial opacity before being placed below the viewport. */
+.softFade #stage .line {transition:color .3s ease;}
 #stage.ended .line {opacity:0!important;}
 #app .actions {gap:clamp(7px,1vw,16px)}
 @media(max-width:1180px){#library span {display:none} #app #practice {padding:0 10px}}

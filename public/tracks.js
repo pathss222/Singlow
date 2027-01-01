@@ -77,7 +77,7 @@ export function pickSong(tracks, title, artist) {
 
 const marker =
   /(?<![a-z])cover(?:ed|s)?(?![a-z])|커버(?:곡)?|불러\s*(?:보았|봤|보았습니다)|歌ってみた|歌いました|歌わせていただきました|カバー|翻唱/i
-const tag = /^(?:official(?: music video| mv| audio| lyrics?(?: video)?)?|lyrics?(?: video)?|music video|字幕|가사|뮤직비디오|MV|PV|HD|4K|LIVE|フル|full ver\.?)$/i
+const tag = /^(?:(?:arranged|acoustic|piano|band|live|instrumental|remix|slow|sped up|편곡)\s*(?:ver(?:sion)?\.?|버전)?|official(?: music video| mv| audio| lyrics?(?: video)?)?|lyrics?(?: video)?|music video|字幕|가사|뮤직비디오|MV|PV|HD|4K|LIVE|フル|full ver\.?)$/i
 const suffix = /(?:\s+(?:lyrics?(?:\s+video)?|가사(?:\s*영상)?|한글자막|字幕|official\s+(?:mv|music video|audio)|music video|뮤직비디오))+$/i
 const collaboration = /[\p{L}\p{N}]\s*×\s*[\p{L}\p{N}]|[\p{L}\p{N}]\s+[x&]\s+[\p{L}\p{N}]/iu
 const duetVideo = text => collaboration.test(text) && /(?:\s[-–—]\s|[|/]|cover|커버|歌ってみた|싱크룸)/i.test(text)
@@ -111,6 +111,9 @@ export function coverParts(raw, allowUnmarked = false, uploader = '') {
   const marked = isCover(text)
   if (!allowUnmarked && !marked) return []
   if (marked) {
+    // Strip the bilingual performer block before it can become a title alias.
+    text = text.replace(/\s+[-–—]\s+([가-힣 ]{2,30})\s*\([a-z .-]{2,50}\)\s*[\[【](?:cover|커버)[\]】]\s*$/i,
+      (block,name)=>normalize(uploader).startsWith(normalize(name)) ? '' : block)
     // Remove a performer credit as a unit before collecting parenthesized aliases.
     text = text
       .replace(/[|/]\s*[^|/]{1,80}?\s+(?:cover(?:ed)?|커버곡?|カバー)\s*$/i, '')
@@ -159,6 +162,10 @@ export function coverParts(raw, allowUnmarked = false, uploader = '') {
 export function originalCredit(raw) {
   if (!safe(raw)) return
   const text = raw.normalize('NFKC')
+  // The original is credited in the description of youtube.com/watch?v=7X6dDcbfzH4.
+  // Limit this credit to the verified upload, never all songs named Bad.
+  if (/^bad\s*\(arranged ver\.?\)\s*[-–—]\s*유람\s*\(yuram\)\s*[\[【]cover[\]】](?:\s*-\s*YouTube)?$/i.test(text.trim()))
+    return {title:'Bad',artist:'Christopher'}
   // Song (writers) - performers (romanized names) Cover.
   // Read the credit beside the song before interpreting any trailing parentheses.
   const leading = text.match(/^\s*([^()[\]|/]{1,90}?)\s*[(\[]([^()[\]|/]{1,75})[)\]]\s+[-–—]\s+(.+?)\s+(?:live\s+)?(?:cover(?:ed)?|커버(?:곡)?|歌ってみた|カバー)[.!。…\s]*$/iu)

@@ -2,13 +2,13 @@ const $ = id => document.getElementById(id)
 const fmt = n => Math.floor(n / 60) + ':' + String(Math.floor(n % 60)).padStart(2,'0')
 let writes = Promise.resolve()
 
-export async function studio(song, container, signal) {
+export async function studio(song, container, signal, transport) {
   const api = window.pywebview.api
   const uid = song.libraryId || 'free'
   const lines = song.lines.length ? song.lines : [{time:0,text:'자유 연습', reading:'곡을 연 뒤 연습하면 가사 위에 메모할 수 있어요.'}]
   container.innerHTML = `
   <div id="studio">
-    <div class="studioHead"><strong id="practiceName"></strong>
+    <div class="studioHead"><strong id="practiceName"></strong><small id="practiceSync" role="status"></small><button id="resumePractice" hidden>바로 이어가기</button>
       <label class="soft">내 음원 열기<input id="musicFile" type="file" accept="audio/*" hidden></label>
       <label><input type="checkbox" id="reduce" disabled> 보컬 줄이기</label>
     </div>
@@ -25,7 +25,7 @@ export async function studio(song, container, signal) {
         <div id="paper"><canvas id="sheet" width="1200" height="580" aria-label="가사 위에 펜으로 메모"></canvas></div>
         <div class="lineControls"><button id="backLine">‹ 이전</button>
         <label><input id="phonetic" type="checkbox"> 발음만</label>
-        <label><input id="fillText" type="checkbox" checked> 색 채우기</label>
+        <label><input id="fillText" type="checkbox" checked> 가사 강조</label>
         <button id="nextLine">다음 ›</button></div>
         <div class="practiceSeek"><time id="here">0:00</time><input type="range" id="musicSeek" min="0" step=".05" aria-label="연습 위치"><time id="endTime"></time></div>
         <div class="lineControls"><button id="startA">시작 지정</button><button id="endB">끝 지정</button>
@@ -47,7 +47,10 @@ export async function studio(song, container, signal) {
   let data={}, i=0, now=0, length=song.duration || 900, start=0, end=length, looping=false
   let ticking=false, anchor=0, frame, stroke, drawing, erase=false, audio, wet, dry, sourceURL, takeURL
   let stream, recorder, timer, requesting=false
+  let lyric=0, quiet=false, pending=false, dragging=false, analyser, samples
+  let lastPaint='', lastFrame=-Infinity
   function say(msg){info.textContent=msg}
+  if(transport)say('재생 화면의 싱크를 따라가요. 단어별 시간이 있으면 단어를, 없으면 보컬에 맞춰 현재 줄을 강조해요.')
   const save = () => {
     const snapshot=structuredClone(data)
     writes=writes.then(()=>api.practice_notes(uid,snapshot)).catch(()=>say('메모를 저장하지 못했어요.'))
@@ -66,7 +69,7 @@ export async function studio(song, container, signal) {
   if(signal.aborted) return
   data.ink ||= {}
   data.marks ||= {}
-  const at = n => lines[n]?.time ?? length
+  const at = n => lines[n] ? (transport?transport.at(lines[n].time):lines[n].time) : length
   function text(value,y,size,color,progress=0) {
     if(!value) return
     ctx.font='700 '+size+'px Pretendard, sans-serif'
@@ -79,14 +82,26 @@ export async function studio(song, container, signal) {
       ctx.fillStyle='#b6f4d7';ctx.fillText(value,600,y,1120);ctx.restore()
     }
   }
+  let instrumental=false
+  $('resumePractice').onclick=()=>$('resumeVerse').click()
   function paint() {
     ctx.clearRect(0,0,1200,580)
+    if(instrumental){text('♪ ♪ ♪',285,57,'#939db3');return}
     const only=$('phonetic').checked
     const label=l=>only && l?.reading ? l.reading : l?.text
     text(label(lines[i-1]),60,33,'#939db3')
-    const ratio=$('fillText').checked ? Math.min(1,Math.max(0,(now-at(i))/Math.max(.1,at(i+1)-at(i)))) : 0
-    text(label(lines[i]),only?285:245,57,'#f4f3fa',ratio)
-    if(!only)text(lines[i].reading,335,41,'#c5b7e7',ratio)
+    const line=lines[i]
+    const active=$('fillText').checked && lyric>=line.time && /[\p{L}\p{N}]/u.test(line.text)
+    let ratio=active && !quiet ? 1:0
+    if(active && line.words && !line.romanized){
+      const n=line.words.findLastIndex(w=>w.time<=lyric)
+      const end=n<0 ? 0 : line.words[n+1]?.index ?? line.text.length
+      ctx.font='700 57px Pretendard, sans-serif'
+      ratio=ctx.measureText(line.text.slice(0,end)).width/Math.max(1,ctx.measureText(line.text).width)
+      if(!line.words[n+1] && line.words[n]?.index===line.text.length)ratio=0
+    }
+    text(label(line),only?285:245,57,'#f4f3fa',ratio)
+    if(!only)text(line.reading,335,41,'#c5b7e7',ratio)
     text(label(lines[i+1]),519,33,'#939db3')
     for(const s of data.ink[i] || []){
       ctx.lineWidth=s.width; ctx.strokeStyle=s.color;ctx.lineJoin=ctx.lineCap='round'
@@ -103,7 +118,7 @@ export async function studio(song, container, signal) {
       const b=document.createElement('button')
       b.dataset.index=n
       b.textContent=(data.marks[n]?'★ ':'')+fmt(l.time)+'  '+l.text
-      b.onclick=()=>jump(l.time)
+      b.onclick=()=>jump(at(n))
       list.append(b)
     })
     if(!list.children.length)list.textContent='연습할 줄에 ☆ 표시를 눌러 주세요.'
@@ -117,27 +132,74 @@ export async function studio(song, container, signal) {
     $('mark').textContent=data.marks[i]?'★ 해제':'☆ 표시'
   }
   function render(){
-    const next=Math.max(0,lines.findLastIndex(l=>l.time<=now))
+    if(!transport)lyric=now
+    const next=Math.max(0,lines.findLastIndex(l=>l.time<=lyric))
     if(next!==i){i=next;highlight()}
-    $('musicSeek').max=length;$('musicSeek').value=now
+    $('musicSeek').max=length
+    if(!dragging)$('musicSeek').value=now
     $('here').textContent=fmt(now);$('endTime').textContent=fmt(length)
     $('startA').textContent='시작 '+fmt(start); $('endB').textContent='끝 '+fmt(end)
     $('practicePlay').textContent=ticking?'일시정지':'재생'
-    paint()
+    const key=[i,instrumental,quiet,lines[i].words?.findLastIndex(w=>w.time<=lyric)].join(':')
+    if(lastPaint!==key){lastPaint=key;paint()}
   }
-  function jump(t){
+  function follow(stamp){
+    if(!transport || signal.aborted)return
+    frame=requestAnimationFrame(follow)
+    if(stamp-lastFrame<35 || drawing!=null)return
+    lastFrame=stamp
+    const state=transport.read()
+    now=state.time
+    lyric=state.lyric
+    ticking=state.playing
+    instrumental=state.waiting || state.ended
+    $('resumePractice').hidden=!state.waiting || !ticking
+    quiet=state.waiting || state.ended || state.voice===false
+    if(state.lost && !state.playing)say('재생 중인 곡을 확인해 주세요. 같은 곡을 재생하면 이어져요.')
+    if(looping && !pending && ticking && now>=end-.04)jump(start)
+    render()
+  }
+  function disconnect(){
+    transport?.detach()
+    transport=null
+    instrumental=false
+    $('resumePractice').hidden=true
+    $('practiceSync').hidden=true
+    quiet=false
+    cancelAnimationFrame(frame)
+  }
+  async function jump(t){
+    if(transport){
+      if(pending)return
+      pending=true
+      try{
+        if(!await transport.seek(Math.max(0,Math.min(length,t))) && !signal.aborted){
+          if(looping)$('loop').click()
+          say('재생 앱에서 위치를 옮겨 주세요. 설정에서 재생 앱 연동을 확인해 주세요.')
+        }
+      }finally{pending=false}
+      return
+    }
     now=Math.max(0,Math.min(length,t))
     anchor=performance.now()-now*1000
     if(sourceURL && music.readyState)music.currentTime=now
     render()
   }
   function stop(){
+    if(transport){
+      if(ticking)transport.toggle()
+      return
+    }
     ticking=false;cancelAnimationFrame(frame);music.pause()
     if(!signal.aborted)render()
   }
   function tick(){
     if(!ticking || signal.aborted)return
     now=sourceURL ? music.currentTime : (performance.now()-anchor)/1000
+    if(analyser){
+      analyser.getByteFrequencyData(samples)
+      quiet=!samples.subarray(6,70).some(v=>v>65)
+    }
     if(looping && now>=end-.012){
       jump(start)
       if(sourceURL && music.paused)music.play().catch(stop)
@@ -146,6 +208,13 @@ export async function studio(song, container, signal) {
     frame=requestAnimationFrame(tick)
   }
   $('practicePlay').onclick=async()=>{
+    if(transport){
+      replay.pause()
+      if(!ticking && looping && (now<start||now>=end))await jump(start)
+      if(!signal.aborted && transport && !await transport.toggle())
+        say('재생 앱에서 직접 재생하거나 설정에서 재생 앱 연동을 켜 주세요.')
+      return
+    }
     if(ticking)return stop()
     if(looping && (now<start||now>=end))jump(start)
     if(now>=length)jump(0)
@@ -156,7 +225,13 @@ export async function studio(song, container, signal) {
       anchor=performance.now()-now*1000;ticking=true;tick()
     } catch {say('음원을 재생할 수 없어요. 다른 파일을 선택해 주세요.')}
   }
-  $('musicSeek').oninput=e=>jump(+e.target.value)
+  $('musicSeek').oninput=e=>{
+    if(!transport)return jump(+e.target.value)
+    dragging=true
+    $('here').textContent=fmt(+e.target.value)
+  }
+  $('musicSeek').onchange=e=>{dragging=false;if(transport)jump(+e.target.value)}
+  $('musicSeek').onpointercancel=()=>{dragging=false}
   $('backLine').onclick=()=>jump(at(Math.max(0,i-1)))
   $('nextLine').onclick=()=>jump(at(i+1))
   $('phonetic').onchange=$('fillText').onchange=paint
@@ -182,7 +257,7 @@ export async function studio(song, container, signal) {
   }
   canvas.onpointerdown=e=>{
     if(drawing!=null)return
-    stop();drawing=e.pointerId;canvas.setPointerCapture(drawing)
+    if(!transport)stop();drawing=e.pointerId;canvas.setPointerCapture(drawing)
     data.ink[i] ||= []
     stroke={color:$('penColor').value,width:+$('penWidth').value*2,points:[]}
     if(!erase)data.ink[i].push(stroke)
@@ -196,6 +271,10 @@ export async function studio(song, container, signal) {
     dry=audio.createGain();wet=audio.createGain()
     wet.gain.value=0; invert.gain.value=-1
     src.connect(dry).connect(audio.destination)
+    analyser=audio.createAnalyser()
+    analyser.fftSize=1024
+    samples=new Uint8Array(analyser.frequencyBinCount)
+    src.connect(analyser)
     src.connect(split)
     split.connect(wet,0);split.connect(invert,1);invert.connect(wet)
     wet.connect(audio.destination)
@@ -203,6 +282,7 @@ export async function studio(song, container, signal) {
   $('musicFile').onchange=e=>{
     const file=e.target.files[0]
     if(!file)return
+    disconnect()
     stop()
     if(!audio)audioGraph()
     if(sourceURL)URL.revokeObjectURL(sourceURL)
@@ -294,6 +374,6 @@ export async function studio(song, container, signal) {
     }catch{stopRecord();help.textContent='마이크 연결과 Windows의 마이크 사용 권한을 확인해 주세요.'}
     finally{requesting=false}
   }
-  cues();render()
+  cues();if(transport)follow(performance.now());else render()
   await list()
 }

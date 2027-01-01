@@ -10,7 +10,7 @@ import {
   settingTabs, combo,
 } from './preferences.js'
 import { studio } from './studio.js'
-import { parse, position } from './lyrics.js'
+import { parse, position, PhraseClock } from './lyrics.js'
 import {
   pickSong,
   splitPair,
@@ -27,7 +27,7 @@ import {
   pickVariant,
   normalize,
 } from './tracks.js'
-import { nextPhrase, introCue, additionalTime } from './interlude.js'
+import { detectedBreak } from './interlude.js'
 import { sample } from './capture.js'
 
 const $ = (id) => document.getElementById(id)
@@ -168,7 +168,18 @@ function setReadings(lines, sounds) {
     line.romanized = !!row.romanized
   })
 }
+let phraseStatus='', lastPhraseSetting=false
+function showPhraseStatus(){
+  const state=$('phraseState')
+  const label=!prefs.phraseSync?'':alignment.manual?'직접 맞춤 중 · 다시 맞추기로 자동 보정 재개':
+    !playing?'재생 대기':phraseFailed?'음성 모델 확인 필요':vocalFailed?'재생 소리 연결 실패':
+    !song.synced?'시간 정보 없는 가사 · 위치 추정':waiting?'보컬 대기 중':phraseStatus
+  if(state)state.textContent=label
+  if($('practiceSync'))$('practiceSync').textContent=label
+  return label
+}
 function updateKind() {
+  const status=showPhraseStatus()
   if (!song.lines.length) return
   $('resumeVerse').hidden = !waiting || !playing
   if (waiting && playing) {
@@ -180,8 +191,8 @@ function updateKind() {
     song.source ? '일반 가사' : song.coverId ? '커버 추정' : song.synced ? '싱크 가사' : '예상 시간',
     (song.source || song.coverId) && (song.estimated || !song.synced) ? '시간 추정' : '',
     converted ? '가나 변환' : '',
-    mediaState && !mediaState.playing ? '재생 대기' : phraseActive ? (phraseShift?'발음 일치':'발음 확인 중') : vocalActive ? '자동 싱크' : '',
-    song.synced ? (song.coverId?'편곡 확인 필요':'시간 정보 있음') : '시간 추정',
+    mediaState && !mediaState.playing ? '재생 대기' : alignment.manual ? '직접 맞춤' : prefs.phraseSync ? status : vocalActive ? '자동 싱크' : '',
+    prefs.phraseSync ? '' : song.synced ? (song.coverId?'편곡 확인 필요':'시간 정보 있음') : '시간 추정',
   ]
     .filter(Boolean)
     .join(' · ')
@@ -199,7 +210,7 @@ function runningClock() {
 function clock() {
   return hold ? Math.min(runningClock(), hold.limit) : runningClock()
 }
-let phraseShift = 0, phraseSample = null, phraseActive = false, phraseFailed = false
+let alignment = new PhraseClock(), phraseActive = false, phraseFailed = false
 let ended = false, endTimer, timingWrites = Promise.resolve()
 function setEnded(value) {
   if (ended === value) return
@@ -219,26 +230,28 @@ function checkEnding(state) {
   } else if (state.playing) setEnded(false)
 }
 function resetPhrase() {
-  phraseShift = 0
-  phraseSample = null
+  resumedAt=0
+  alignment = new PhraseClock()
 }
 function lyricOffset() {
   // Keep vocal detection and the media clock on the unshifted timeline.
   const automatic = desktop && prefs.vocalSync && song.synced && song.adaptVocals && !vocalFailed
-  return offset + phraseShift - (automatic ? 0.3 : 0)
+  return offset + alignment.shift - (automatic ? 0.3 : 0)
 }
 function watchVocals(restart = false) {
   if (!desktop || !song || !window.pywebview?.api?.watch_vocals) return
   // A fingerprinted recording already has a timed track. A quiet passage in
   // that recording must not shift its timestamps.
-  const phrases = prefs.phraseSync && !phraseFailed && playing && song.lines.length > 0 && !vocalFailed
-  const enabled = phrases || (prefs.vocalSync && playing && song.synced && song.adaptVocals && !vocalFailed)
+  const phrases = prefs.phraseSync && !alignment.manual && !phraseFailed && playing && song.lines.length > 0 && !vocalFailed
+  const enabled = phrases || (prefs.vocalSync && playing && song.synced && (song.adaptVocals || practicing) && !vocalFailed)
   if (phraseActive !== phrases) restart = true
+  if(hold && playing && !phrases && !(prefs.vocalSync && song.adaptVocals && song.synced))clearHold()
   phraseActive = phrases
   if (enabled === vocalActive && !(restart && enabled)) return
   const debounce = restart && enabled && vocalActive
   vocalActive = enabled
-  phraseSample = null
+  alignment.samples = []
+  if(phrases)phraseStatus='발음 분석 중'
   clearTimeout(restartTimer)
   const token = ++vocalToken
   const start = () => {
@@ -251,6 +264,8 @@ function watchVocals(restart = false) {
   if (debounce) restartTimer = setTimeout(start, 220)
   else start()
 }
+let resumedAt=0
+function nowBeforeResume(age){return performance.now()-age/rate*1000<resumedAt && resumedAt>0}
 function clearHold() {
   clockSample = null
   hold = null
@@ -275,31 +290,28 @@ function resumeVerse(age = null) {
     return
   }
   const now = runningClock()
-  const followPlayer = age !== null && !hold.intro && !hold.remix && hasCoverClock()
-  const delay = followPlayer ? 0 : additionalTime(hold, now, age ?? 0, age !== null)
-  if (delay !== 0) {
-    base = now - delay
-    anchor = performance.now()
-    if (mediaShift !== null) mediaShift -= delay
-    else if (song.coverId) mediaShift = -delay
-    adjustment = 0
-    driftSample = null
-    playbackRevision++
-  }
+  const shift=now-(age ?? 0)-hold.cue
+  if ((age===null || shift>.55 || (hold.intro && shift<-.55)) && hold.cue<song.duration)
+    alignment.shift-=shift*alignment.tempo
+  alignment.samples=[]
+  resumedAt=performance.now()-(age ?? 0)/rate*1000
+  phraseStatus='발음 분석 중'
   clearHold()
   draw()
-  if (overlayActive) sendCaptions()
+  refreshCaptions()
 }
 $('resumeVerse').onclick = () => {
   if (!hold || !playing) return
   // A manual release can also occur just before the scheduled cue.
-  const target = hold.cue
   resumeVerse()
-  if (clock() < target) seek(target)
   watchVocals(true)
 }
 window.singlowVocal = (event) => {
   if (event.token !== vocalToken || !vocalActive || !playing) return
+  if(event.kind==='meter'){
+    if(practicing)practiceVoice={on:event.voice,stamp:performance.now()}
+    return
+  }
   if (event.kind === 'unavailable') {
     phraseActive = false
     vocalFailed = true
@@ -312,36 +324,40 @@ window.singlowVocal = (event) => {
     return
   }
   const age = (event.age + Math.max(0, Date.now() - event.sent) / 1000) * rate
+  if(event.kind==='phraseStatus' && phraseActive){
+    phraseStatus=({quiet:'재생 소리 대기',unclear:'발음 인식 대기',unmatched:'일치 구절 찾는 중',slow:'분석 지연'})[event.reason] || '발음 분석 중'
+    updateKind()
+    return
+  }
   if (event.kind === 'phraseError') {
     phraseFailed = true
-    resetPhrase()
+    if(!alignment.manual)resetPhrase()
     watchVocals()
+    updateKind()
     notice('발음 인식 모델을 열지 못했어요. 기본 싱크를 유지해요.')
     return
   }
   if (event.kind === 'phrase') {
-    if (!phraseActive || manualHold || hold || rate !== 1 || age > 10) return
-    const delta = event.target + age - runningClock()
-    if (!Number.isFinite(delta) || Math.abs(delta) > 40) return
-    const previous = phraseSample
-    phraseSample = { delta, sent: event.sent, target: event.target }
-    if (!previous || event.sent - previous.sent > 7500 || event.target - previous.target < 1 ||
-        Math.abs(previous.delta - delta) > 1.05) return
-    const next = (delta + previous.delta) / 2
-    if (Math.abs(next - phraseShift) < .8) return
-    phraseShift = next
+    if (alignment.manual || !phraseActive || manualHold || hold || age/rate > 13 || nowBeforeResume(age)) return
+    const now=runningClock()
+    const before=now*alignment.tempo+alignment.shift
+    const changed=alignment.observe(now-age,event.targets ?? event.target,!!song.coverId && song.synced)
+    const seconds=now*alignment.tempo+alignment.shift-before
+    phraseStatus=changed ? (Math.abs(alignment.tempo-1)>.01?'속도 보정 '+Math.round(alignment.tempo*100)+'%':
+      '위치 보정 '+(seconds>0?'+':'')+seconds.toFixed(1)+'초') :
+      alignment.samples.length>=2?'발음 일치':'다음 구절 확인 중'
     updateKind()
-    phraseSample = null
+    if(!changed)return
     invalidate()
     if (overlayActive) sendCaptions()
     return
   }
-  if (!prefs.vocalSync || !song.synced || !song.adaptVocals) return
+  if (!phraseActive && !(prefs.vocalSync && song.synced && song.adaptVocals)) return
   if (expireHold()) draw()
   if ((event.kind === 'gap' || event.kind === 'intro') && !hold) {
-    const cue = event.kind === 'intro' ? introCue : nextPhrase
-    hold = cue(song.lines, runningClock(), age, offset + phraseShift, song.remix)
-    if (hold && !hold.intro && !hold.remix && hasCoverClock()) hold.grace = 0.8
+    if (alignment.manual || !song.lines.length) return
+    hold = detectedBreak(song.lines,runningClock(),age,offset+alignment.shift,alignment.tempo,song.duration)
+    alignment.samples=[]
     if (hold) {
       playbackRevision++
       draw()
@@ -418,7 +434,7 @@ window.singlowPlayback = (state) => {
   updateKind()
   if (manualHold && !state.lost && !state.stopped) return
   if (state.lost || state.stopped) manualHold = false
-  if (jumped || state.lost) { resetPhrase(); clearHold() }
+  if (jumped || state.lost) { alignment.samples=[]; clearHold() }
   driftSample = null
   adjustment = smooth ? delta : 0
   base = clamp(smooth ? currentTime : currentTime + delta, 0, hold ? Infinity : song.duration)
@@ -466,7 +482,7 @@ function play() {
 function seek(value, mode = 'auto') {
   clearTimeout(endTimer)
   setEnded(false)
-  resetPhrase()
+  alignment.samples=[]
   clockSample = null
   adjustment = 0
   driftSample = null
@@ -504,8 +520,8 @@ function sync(value, remember = true) {
   }
   refreshCaptions()
   if (hold) {
-    hold.cue += old - offset
-    hold.limit = Math.max(0, hold.limit + old - offset)
+    hold.cue += (old - offset)/alignment.tempo
+    hold.limit = Math.max(0, hold.limit + (old - offset)/alignment.tempo)
   }
   $('offset').textContent = (offset > 0 ? '+' : '') + offset.toFixed(1) + '초'
   if (remember) draw()
@@ -536,13 +552,14 @@ async function userSeek(value) {
       localShift = 0
       return seek(target + shift, 'linked')
     }
+    if(practicing && mediaState && !mediaState.lost)return false
     notice('재생 앱의 위치를 바꿀 수 없어 자막만 이동했어요.')
   }
   seek(value, 'local')
 }
 function jump(i) {
   const target = song.lines[clamp(i, 0, song.lines.length - 1)].time
-  userSeek(target - sectionAt(target) - (lyricOffset() - offset - phraseShift) + 0.001)
+  userSeek((target - sectionAt(target) - (lyricOffset() - offset))/alignment.tempo + 0.001)
 }
 $('play').onclick = async () => {
   if (desktop && prefs.linkPlayback && watching && !(manualHold && mediaState?.playing)) {
@@ -600,6 +617,8 @@ $('resync').onclick = async () => {
       return notice('재생 위치를 확인할 수 없어요. 음악을 재생한 뒤 다시 눌러 주세요.')
     playbackRevision++
     localShift = 0
+    resetPhrase()
+    watchVocals(true)
     if (Number.isFinite(media?.position)) {
       mediaShift = 0
       if (mediaState) mediaState = { ...mediaState, position: target, sent: Date.now() }
@@ -632,6 +651,7 @@ $('reading').onchange = () => {
 }
 function makeLine(l) {
   const el = document.createElement('div')
+  el.style.opacity='0'
   el.className = 'line'
   el.innerHTML = '<div class="original"></div><div class="hangul"></div>'
   el.firstChild.textContent = l.text
@@ -707,7 +727,12 @@ function draw() {
     base = song.duration
     setEnded(true)
   }
-  const { index, progress: p } = position(song.lines, time + lyricOffset(), prefs.motion)
+  if(practicing){
+    if(playing)scheduleDraw(100)
+    return
+  }
+  const { index, progress } = position(song.lines, time * alignment.tempo + lyricOffset(), prefs.motion)
+  const p=atBreak ? 0 : progress
   const layoutChanged = index !== current || dirty
   if (layoutChanged) {
     current = index
@@ -724,9 +749,9 @@ function draw() {
     for (let i = 0; i < nodes.length; i++) {
       const node = nodes[i]
       const y = [
-        top - (bottom - top) * p * 0.64,
+        top - (bottom - top) * p,
         bottom - (bottom - top) * p,
-        bottom + (bottom - top) * 0.26 * (1 - p),
+        bottom + (bottom - top) * (1 - p),
       ][i]
       const z = [1 - 0.3 * p, size + (1 - size) * p, size][i]
       node.style.transform = `translateY(calc(${y}px - 50%)) scale(${node.fit * z})`
@@ -734,18 +759,18 @@ function draw() {
         prefs.opacity * [Math.max(0, 1 - 1.3 * p), 0.62 + 0.38 * p, 0.62 * Math.max(0, 2 * p - 1)][i]
     }
   }
-  const displayTime = scrubTime ?? time
+  const displayTime = scrubTime ?? (waiting ? clamp(runningClock(),0,song.duration) : time)
   if ($('elapsed').textContent !== format(displayTime)) $('elapsed').textContent = format(displayTime)
   $('seek').value = displayTime
   $('seek').style.setProperty('--pct', (displayTime / song.duration) * 100 + '%')
   if (!playing) return
   if (atBreak) {
-    scheduleDraw(Math.max(20, (holdDeadline() - runningClock()) * 1000 / rate))
+    scheduleDraw(150)
     return
   }
   const next = song.lines[index + 1]?.time ?? Infinity
-  const untilMove = next - time - lyricOffset() - Math.min(0.5, next - song.lines[index].time)
-  scheduleDraw(p === 1 || untilMove > 0.16 * rate ? 100 : 0)
+  const untilMove = next - time * alignment.tempo - lyricOffset() - Math.min(0.5, next - song.lines[index].time)
+  scheduleDraw(p === 1 || untilMove > 0.16 * rate * alignment.tempo ? 100 : 0)
 }
 new ResizeObserver(invalidate).observe(stage)
 document.addEventListener('visibilitychange', () => {
@@ -755,6 +780,7 @@ document.fonts.ready.then(invalidate)
 function load(track, at = 0, autoplay = false) {
   setPlaying(false)
   song = track
+  resetPhrase()
   $('wrongSong').hidden = !desktop
   phraseFailed = false
   updateStar()
@@ -786,6 +812,9 @@ async function select(track, match = null) {
   const signal = open('가사 준비 중', '<p>한글 발음을 만들고 있어요…</p>')
   try {
     const data = parse(track.text, track.duration)
+    // Keep the player running to the end of a longer arrangement.
+    if(match?.coverId && data.synced && Number.isFinite(match.mediaDuration) && match.mediaDuration>0)
+      data.duration=match.mediaDuration
     // A page can take several seconds to load. Never start an old video's text.
     if ((track.source || isBackground()) && match?.coverId) {
       const media = await mediaInfo(signal)
@@ -1005,7 +1034,7 @@ function highlightLyrics(opening = false) {
     row.scrollIntoView({ block: 'center', behavior: opening ? 'instant' : 'smooth' })
 }
 $('list').onclick = () => {
-  open('전체 가사', '<div id="lyricTools"><button class="soft" id="editMode" hidden>가사·발음 수정</button><button class="soft" id="segments" hidden>구간 싱크</button></div><div id="all"></div><p id="credit" hidden></p>')
+  open('전체 가사', '<div id="lyricTools"><button class="soft" id="alignLine" aria-pressed="false">지금 부르는 줄 맞추기</button><button class="soft" id="editMode" hidden>가사·발음 수정</button><button class="soft" id="segments" hidden>구간 싱크</button></div><div id="all"></div><p id="credit" hidden></p>')
   $('segments').hidden = !song.libraryId
   $('segments').onclick = () => {
     open('구간 싱크', '<p>재생 중 − 또는 +로 맞추면 그 지점부터 자동 저장돼요. 2초 안에 다시 누르면 같은 지점을 수정해요.</p><div id="points"></div><button class="soft" id="returnList">전체 가사로 돌아가기</button>')
@@ -1025,10 +1054,20 @@ $('list').onclick = () => {
     }
     render()
   }
-  let editing = false
+  let editing = false, matching = false
+  $('alignLine').hidden=!desktop
+  $('alignLine').onclick=()=>{
+    matching=!matching
+    $('alignLine').textContent=matching?'줄 선택 취소':'지금 부르는 줄 맞추기'
+    $('alignLine').setAttribute('aria-pressed',matching)
+    $('heading').textContent=matching?'지금 들리는 줄을 누르세요':'전체 가사'
+    $('editMode').disabled=matching
+    browseUntil=matching?Infinity:0
+  }
   $('editMode').hidden = !song.libraryId
   $('editMode').onclick = () => {
     editing = !editing
+    $('alignLine').disabled=editing
     $('editMode').textContent = editing ? '줄 선택 · 취소' : '가사·발음 수정'
     browseUntil = editing ? Infinity : 0
     $('all').classList.toggle('editing', editing)
@@ -1043,7 +1082,7 @@ $('list').onclick = () => {
   browseUntil = 0
   const all = $('all')
   for (const event of ['wheel', 'touchstart', 'pointerdown', 'keydown'])
-    panel.addEventListener(event, () => { if (!editing) browseUntil = performance.now() + 5000 },
+    panel.addEventListener(event, () => { if (!editing && !matching) browseUntil = performance.now() + 5000 },
       { passive: true, signal: request.signal })
   song.lines.forEach((l, i) => {
     const row = document.createElement('button')
@@ -1055,6 +1094,25 @@ $('list').onclick = () => {
       row.append(reading)
     }
     row.onclick = () => {
+      if (matching) {
+        clearHold()
+        const now=runningClock()
+        const last=alignment.manual
+        const ratio=last && now-last.at>=8 ? (l.time-last.target)/(now-last.at) : 0
+        const adjusted=ratio>=.75 && ratio<=1.3
+        if(adjusted)alignment.tempo=ratio
+        alignment.samples=[]
+        alignment.manual={at:now,target:l.time}
+        watchVocals()
+        alignment.shift+=l.time-now*alignment.tempo-lyricOffset()+.01
+        close()
+        updateKind()
+        invalidate()
+        draw()
+        if(overlayActive)sendCaptions()
+        notice(adjusted?'이 재생의 가사 속도까지 맞췄어요.':'이 줄에 맞췄어요. 8초 뒤 다른 줄을 맞추면 속도도 조절돼요.')
+        return
+      }
       if (editing) return editLine(i)
       jump(i)
       close()
@@ -1137,7 +1195,7 @@ function search(query = '', match = null, message = '', submit = false, imported
     if ($('results').childElementCount) renderGroups()
   }
   let renderGroups = () => {}
-  let suggestedArtist = ''
+  let suggestedArtist = '', artistEdited=false
   function resetReference() {
     $('songPage').hidden = true
     $('reference').hidden = true
@@ -1149,9 +1207,11 @@ function search(query = '', match = null, message = '', submit = false, imported
       $('searchArtist').value = ''
     suggestedArtist = ''
     imported = []
+    artistEdited=false
     seq++
   }
   $('searchArtist').oninput = () => {
+    artistEdited=true
     resetReference()
     suggestedArtist = ''
     seq++
@@ -1173,9 +1233,7 @@ function search(query = '', match = null, message = '', submit = false, imported
       q = artist
       artist = ''
     }
-    let noLyrics = '가사를 찾지 못했어요. ' + (artist
-      ? '가수 이름을 지우고 곡명만 검색해 보세요. '
-      : '‘가수’ 칸에 원곡 가수 이름을 입력하고 다시 검색해 보세요. ') + pasteHelp
+    let noLyrics = '일치하는 가사를 찾지 못했어요. 곡명이나 원곡 가수를 확인해 주세요. ' + pasteHelp
     if (artistOnly) noLyrics = '이 가수의 가사를 찾지 못했어요. 곡명을 함께 입력해 보세요.'
     if (!q) {
       $('hint').textContent = '곡명, 가수 또는 유튜브 링크를 입력해 주세요.'
@@ -1208,7 +1266,7 @@ function search(query = '', match = null, message = '', submit = false, imported
         else throw Error('곡명이나 유튜브 영상 링크를 입력해 주세요.')
       }
       const bracket = originalCredit(context)
-      const inferred = !artistOnly && !wikiOnly && !artist && (
+      const inferred = !artistEdited && !artistOnly && !wikiOnly && !artist && (
         (bracket && [bracket.title, bracket.translated].includes(q) ? bracket : null)
         || originalCredit(q) || await resolveCredit(splitPair(q) || (q === imported[0] && imported), signal))
       if (stale()) return
@@ -1238,7 +1296,7 @@ function search(query = '', match = null, message = '', submit = false, imported
       let failure
       if (!wikiOnly && !found.length) {
         const attempts = Array.from(terms, term => [term, artist])
-        if (inferred && !info?.page) attempts.splice(1, 0, [q, ''])
+        if (artist && !info?.page) attempts.push([q, ''])
         for (const [term, filter] of attempts) {
           try {
             const params = new URLSearchParams({ q: term.slice(0, 180), expanded: 'true', artist: filter })
@@ -1265,6 +1323,12 @@ function search(query = '', match = null, message = '', submit = false, imported
               ? rows.filter(t => matchesPair(t, ...pair))
               : variants.length || term !== q || imported.includes(term)
                 ? rows.filter((t) => t.titleMatch || normalize(t.title) === normalize(term)) : rows
+            if (artist && !filter && !artistOnly) {
+              const exact = found.filter(t=>matchesPair(t,q,artist))
+              if(exact.length)found=exact
+              else if(inferred)found=[]
+              else if(found.length)found=found.filter(t=>t.titleMatch || normalize(t.title)===normalize(q))
+            }
             if (found.length) {
               if (!pair && !artistOnly) $('term').value = q = term
               break
@@ -1299,7 +1363,9 @@ function search(query = '', match = null, message = '', submit = false, imported
         : found[0]?.source
           ? '시간 정보가 없어 곡 길이에 맞춰 자막 시간을 추정해요.'
           : found.length
-            ? variants.length
+            ? artist && !found.some(t=>t.artistMatch || t.creditMatch || matchesPair(t,q,artist))
+              ? '곡명으로 찾은 결과예요. 원곡 가수를 확인해 주세요.'
+              : variants.length
               ? '원제 후보 ‘' + q + '’로 찾았어요. 가수를 확인해 주세요.'
               : groups.length + '곡을 찾았어요. ' + (artistOnly || artist || groups.length < 5
                 ? '곡을 고르면 자막을 불러와요.'
@@ -1447,7 +1513,7 @@ $('mini').onclick=async()=>{
   miniArtwork()
   invalidate()
 }
-let practiceController
+let practiceController, practiceVoice=null
 function leaveStudio(){
   practiceController?.abort()
 }
@@ -1456,7 +1522,40 @@ $('practice').hidden=!desktop
 $('practice').onclick=async()=>{
   if(practicing)return
   practicing=true
-  const auto=!!monitor, hadOverlay=overlayActive, wasPlaying=playing
+  const auto=!!monitor, hadOverlay=overlayActive
+  const api=window.pywebview.api
+  let detached=false, resumeLocal=false
+  practiceVoice=null
+  const transport={
+    read(){
+      const time=clamp(clock(),0,song.duration)
+      return {time:waiting?clamp(runningClock(),0,song.duration):time,lyric:time*alignment.tempo+lyricOffset(),playing,waiting,ended,
+        linked:!!mediaState && !mediaState.lost, lost:!!mediaState?.lost,
+        voice:practiceVoice && performance.now()-practiceVoice.stamp<800 ? practiceVoice.on:null}
+    },
+    at(stamp){
+      const base=(stamp-lyricOffset()+offset)/alignment.tempo
+      return Math.max(0,(stamp-lyricOffset()+offset-sectionAt(base))/alignment.tempo)
+    },
+    async toggle(){
+      if(mediaState && !mediaState.lost && !prefs.linkPlayback)return false
+      await $('play').onclick()
+      return true
+    },
+    async seek(time){
+      if(mediaState && !mediaState.lost && !prefs.linkPlayback)return false
+      return (await userSeek(time))!==false
+    },
+    detach(){
+      if(detached)return
+      detached=true
+      resumeLocal=playing
+      if(playing)pause()
+      watchPlayback(false)
+      mediaState=null
+      api.practice_meter?.(false)
+    }
+  }
   const controller=practiceController=new AbortController()
   const page=$('practicePage')
   $('app').hidden=true
@@ -1470,17 +1569,23 @@ $('practice').onclick=async()=>{
     $('practice').focus()
     practicing=false
     invalidate()
-    if(wasPlaying && !playing)play()
+    draw()
+    api.practice_meter?.(false)
+    practiceVoice=null
+    if(detached && resumeLocal && !playing)play()
+    watchVocals()
     if(hadOverlay && !overlayActive) showOverlay(false)
     if(auto && !monitor)startAuto()
   },{once:true})
   if(auto)stopAuto(true)
-  if(playing)pause()
-  watchPlayback(false)
-  mediaState=null
+  if(song.lines.length){
+    api.practice_meter?.(true)
+    watchVocals()
+    if(!watching && (song.coverId || song.mediaTitle))watchPlayback(true)
+  }
   if(hadOverlay)await hideOverlay()
   if(controller.signal.aborted){if(hadOverlay && !overlayActive)showOverlay(false);return}
-  try{await studio(song,$('practiceBody'),controller.signal)}
+  try{await studio(song,$('practiceBody'),controller.signal,song.lines.length?transport:null);showPhraseStatus()}
   catch{controller.abort();notice('연습 모드를 열지 못했어요.')}
 }
 $('settings').onclick = () => {
@@ -1502,6 +1607,7 @@ $('settings').onclick = () => {
   $('previewReading').textContent = preview?.reading || '헬로 월드'
   if(desktop)settingTabs()
   bindPreferences(close)
+  showPhraseStatus()
   if ($('audioSetup')) $('audioSetup').onclick = () => listen()
   $('lang').value = lang
   $('lang').onchange = async (e) => {
@@ -1691,7 +1797,7 @@ async function findCover(media, query, signal) {
         const latest=await mediaInfo(signal)
         if(latest?.title!==media.title || !prefs.coverLookup || !isBackground())return
         const session=Number.isFinite(latest.position)?mediaMatch(latest):timing
-        if(chosen.duration && session.offset>=chosen.duration)continue
+        if(!session.mediaDuration && chosen.duration && session.offset>=chosen.duration)continue
         return {...session,track:chosen,title:chosen.title,artist:chosen.artist,adaptVocals:true}
       }
     }
@@ -1761,7 +1867,7 @@ async function findCover(media, query, signal) {
   const current = await mediaInfo(signal)
   if (current?.title !== media.title) return
   const match = Number.isFinite(current.position) ? mediaMatch(current) : timing
-  if (track.duration && match.offset >= track.duration) return
+  if (!match.mediaDuration && track.duration && match.offset >= track.duration) return
   const similarLength = media.duration && track.duration &&
     Math.abs(media.duration - track.duration) <= Math.max(3, track.duration * 0.02)
   return {
@@ -2285,6 +2391,7 @@ async function hideOverlay() {
   }
 }
 async function showOverlay(start = true) {
+  if(practicing)return
   if (!window.pywebview?.api?.overlay) {
     notice('창이 준비되면 다시 눌러 주세요.')
     return
@@ -2317,6 +2424,7 @@ function captionState() {
     limit: hold?.limit ?? null,
     release: hold ? holdDeadline() : null,
     rate,
+    tempo: alignment.tempo,
     offset: lyricOffset() - (song.libraryId ? offset : 0),
     sections: song.libraryId ? song.points : [],
     ended,
@@ -2371,10 +2479,19 @@ function integrateSettings(){
 }
 window.addEventListener('captionstyle', () => {
   integrateSettings()
-  if (!prefs.phraseSync) {
+  const lastPhraseOff=lastPhraseSetting && !prefs.phraseSync
+  if(prefs.phraseSync!==lastPhraseSetting){
+    lastPhraseSetting=prefs.phraseSync
+    phraseFailed=false
+    if(prefs.phraseSync){
+      vocalFailed=false
+      if(alignment.manual)resetPhrase()
+    }
+  }
+  if (!prefs.phraseSync && !alignment.manual) {
     phraseFailed = false
-    if (phraseShift && hold) clearHold()
-    resetPhrase()
+    if (hold && (lastPhraseOff || !song.adaptVocals)) clearHold()
+    if(lastPhraseOff)resetPhrase()
   }
   if (!prefs.coverLookup) missedTitle = null
   if (!prefs.wikiLookup) {
@@ -2383,7 +2500,7 @@ window.addEventListener('captionstyle', () => {
   }
   if (!prefs.vocalSync) {
     vocalFailed = false
-    if (hold) clearHold()
+    if (hold && !prefs.phraseSync) clearHold()
   }
   watchVocals()
   if (song) updateKind()
