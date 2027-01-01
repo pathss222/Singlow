@@ -4,9 +4,6 @@ import re
 import threading
 from functools import lru_cache
 
-import cmudict
-from fugashi import Tagger
-from pypinyin import Style, lazy_pinyin
 
 local = threading.local()
 initials = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
@@ -38,7 +35,31 @@ pairs = {
 pairs.update(
     dict(
         zip(
-            ["シャ", "シュ", "ショ", "シェ", "ジャ", "ジュ", "ジョ", "ジェ", "チャ", "チュ", "チョ", "チェ", "ティ", "ディ", "ファ", "フィ", "フェ", "フォ", "ウィ", "ウェ", "ウォ", "トゥ", "ドゥ"],
+            [
+                "シャ",
+                "シュ",
+                "ショ",
+                "シェ",
+                "ジャ",
+                "ジュ",
+                "ジョ",
+                "ジェ",
+                "チャ",
+                "チュ",
+                "チョ",
+                "チェ",
+                "ティ",
+                "ディ",
+                "ファ",
+                "フィ",
+                "フェ",
+                "フォ",
+                "ウィ",
+                "ウェ",
+                "ウォ",
+                "トゥ",
+                "ドゥ",
+            ],
             "샤슈쇼셰자주조제차추초체티디파피페포위웨워투두",
         )
     )
@@ -78,6 +99,8 @@ def katakana(s):
 
 def japanese(s):
     if not hasattr(local, "tagger"):
+        from fugashi import Tagger
+
         local.tagger = Tagger()
     out = []
     for t in local.tagger(s):
@@ -93,7 +116,20 @@ def japanese(s):
     return " ".join(out)
 
 
-cmu = cmudict.dict()
+@lru_cache(maxsize=1)
+def _pronunciations():
+    """Load English only on demand. Keep one compact pronunciation per word."""
+    import cmudict
+
+    first = {}
+    with cmudict.dict_stream() as stream:
+        for line in stream:
+            word, _, phones = line.partition(b"#")[0].strip().partition(b" ")
+            if phones:
+                first.setdefault(word.partition(b"(")[0].decode(), phones)
+    return first
+
+
 common = dict(
     pair.split(":")
     for pair in ["a:어", "i:아이", "i'm:아임", "i'll:아일", "i've:아이브", "you'd:유드", "you're:유어", "you:유", "your:유어", "my:마이", "me:미", "to:투", "the:더", "this:디스", "that:댓", "it's:잇츠", "it:잇", "is:이즈", "for:포", "all:올", "of:오브", "we:위", "are:아", "you’re:유어", "and:앤드", "can't:캔트", "don't:돈트", "want:원트", "love:러브", "with:위드", "just:저스트", "like:라이크", "night:나이트", "light:라이트", "in:인", "on:온", "one:원", "can:캔", "again:어겐", "feel:필", "dream:드림", "heart:하트", "baby:베이비", "shining:샤이닝", "sky:스카이", "hello:헬로", "world:월드", "every:에브리", "together:투게더", "never:네버", "stay:스테이", "out:아웃", "song:송", "sing:싱"]
@@ -117,9 +153,10 @@ def english(word):
     key = word.lower().replace("’", "'")
     if key in common:
         return common[key]
-    if key not in cmu:
+    pronunciation = _pronunciations().get(key)
+    if not pronunciation:
         return word
-    phones = [p.rstrip("012") for p in cmu[key][0]]
+    phones = [p.rstrip("012") for p in pronunciation.decode().split()]
     out = ""
     onset = None
     for i, p in enumerate(phones):
@@ -161,7 +198,29 @@ def english(word):
 
 zh_first = dict(
     zip(
-        ["b", "p", "m", "f", "d", "t", "n", "l", "g", "k", "h", "j", "q", "x", "zh", "ch", "sh", "r", "z", "c", "s"],
+        [
+            "b",
+            "p",
+            "m",
+            "f",
+            "d",
+            "t",
+            "n",
+            "l",
+            "g",
+            "k",
+            "h",
+            "j",
+            "q",
+            "x",
+            "zh",
+            "ch",
+            "sh",
+            "r",
+            "z",
+            "c",
+            "s",
+        ],
         "ㅂㅍㅁㅍㄷㅌㄴㄹㄱㅋㅎㅈㅊㅅㅈㅊㅅㄹㅉㅊㅆ",
     )
 )
@@ -172,6 +231,8 @@ zh_last = dict(
 
 
 def chinese(s):
+    from pypinyin import Style, lazy_pinyin
+
     head = lazy_pinyin(s, style=Style.INITIALS, strict=True)
     tail = lazy_pinyin(s, style=Style.FINALS, strict=True)
     out = []
@@ -281,7 +342,7 @@ def _romaji_line(line, lang):
         return None
     clues = sum(w in _clues for w in words)
     particle = any(w in _particles for w in words)
-    unfamiliar = [w for w in words if w not in cmu and w not in common]
+    unfamiliar = [w for w in words if w not in common and w not in _pronunciations()]
     distinct = any(len(w) >= 5 for w in unfamiliar)
     if (len(unfamiliar) >= 2 and distinct) or (lang == "ja" and unfamiliar):
         return words

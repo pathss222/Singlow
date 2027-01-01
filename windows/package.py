@@ -6,6 +6,19 @@ from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
 
 
+def runtime_exclusions(folder, names):
+    # CPU interpreter and text rendering only. Keep all licenses and metadata.
+    ignore = shutil.ignore_patterns("bin", "__pycache__", "*.pyc", ".lock", "*.whl")
+    skipped = ignore(folder, names)
+    if Path(folder).name == "ai_edge_litert":
+        skipped.update({"tools", "aot", "libLiteRtWebGpuAccelerator.dll"})
+    if Path(folder).name == "PIL":
+        skipped.update(
+            shutil.ignore_patterns("_avif*.pyd", "_webp*.pyd")(folder, names)
+        )
+    return skipped
+
+
 def package(build):
     project = Path(__file__).resolve().parents[1]
     app = build / "Singlow"
@@ -21,7 +34,7 @@ def package(build):
     shutil.copytree(
         build / "winlib",
         runtime / "Lib" / "site-packages",
-        ignore=shutil.ignore_patterns("bin", "__pycache__", "*.pyc", ".lock", "*.whl"),
+        ignore=runtime_exclusions,
     )
     # LiteRT loads the redistributable CRT alongside the embedded interpreter.
     for lib in ("msvcp140.dll", "vcruntime140_threads.dll"):

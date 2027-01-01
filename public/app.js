@@ -239,6 +239,7 @@ window.singlowPlayback = (state) => {
 function setPlaying(on) {
   playbackRevision++
   playing = on
+  scheduleDraw()
   watchVocals()
   if (song) updateKind()
   refreshCaptions()
@@ -334,6 +335,23 @@ function layout(index) {
   }
   dirty = false
 }
+let frame, tick, previousProgress
+function scheduleDraw(delay = 0) {
+  if (frame) return
+  clearTimeout(tick)
+  const request = () => {
+    frame = requestAnimationFrame(() => {
+      frame = null
+      draw()
+    })
+  }
+  if (delay) tick = setTimeout(request, delay)
+  else request()
+}
+function invalidate() {
+  dirty = true
+  scheduleDraw()
+}
 function draw() {
   if (!song.lines.length) {
     dirty = false
@@ -351,36 +369,41 @@ function draw() {
     base = song.duration
   }
   const { index, progress: p } = position(song.lines, time + offset, prefs.motion)
-  if (index !== current || dirty) {
+  const layoutChanged = index !== current || dirty
+  if (layoutChanged) {
     current = index
     layout(index)
   }
-  const h = stage.clientHeight
-  const top = h * 0.395,
-    bottom = top + Math.min(h * 0.395, innerWidth < 601 ? 137 : 192)
-  const size = innerWidth < 601 ? 0.72 : 0.6
-  for (let i = 0; i < nodes.length; i++) {
-    const node = nodes[i]
-    const y = [
-      top - (bottom - top) * p * 0.64,
-      bottom - (bottom - top) * p,
-      bottom + (bottom - top) * 0.26 * (1 - p),
-    ][i]
-    const z = [1 - 0.3 * p, size + (1 - size) * p, size][i]
-    node.style.transform = `translateY(calc(${y}px - 50%)) scale(${node.fit * z})`
-    node.style.opacity =
-      prefs.opacity * [Math.max(0, 1 - 1.3 * p), 0.62 + 0.38 * p, 0.62 * Math.max(0, 2 * p - 1)][i]
+  if (layoutChanged || previousProgress !== p) {
+    previousProgress = p
+    const h = stage.clientHeight
+    const top = h * 0.395,
+      bottom = top + Math.min(h * 0.395, innerWidth < 601 ? 137 : 192)
+    const size = innerWidth < 601 ? 0.72 : 0.6
+    for (let i = 0; i < nodes.length; i++) {
+      const node = nodes[i]
+      const y = [
+        top - (bottom - top) * p * 0.64,
+        bottom - (bottom - top) * p,
+        bottom + (bottom - top) * 0.26 * (1 - p),
+      ][i]
+      const z = [1 - 0.3 * p, size + (1 - size) * p, size][i]
+      node.style.transform = `translateY(calc(${y}px - 50%)) scale(${node.fit * z})`
+      node.style.opacity =
+        prefs.opacity * [Math.max(0, 1 - 1.3 * p), 0.62 + 0.38 * p, 0.62 * Math.max(0, 2 * p - 1)][i]
+    }
   }
-  $('elapsed').textContent = format(time)
+  if ($('elapsed').textContent !== format(time)) $('elapsed').textContent = format(time)
   $('seek').value = time
   $('seek').style.setProperty('--pct', (time / song.duration) * 100 + '%')
+  // Only animate while moving a line. Paused or held lyrics need no polling.
+  if (!playing || atBreak) return
+  const next = song.lines[index + 1]?.time ?? Infinity
+  const untilMove = next - time - offset - Math.min(0.5, next - song.lines[index].time)
+  scheduleDraw(p === 1 || untilMove > 0.16 * rate ? 100 : 0)
 }
-function loop() {
-  if (playing || dirty) draw()
-  requestAnimationFrame(loop)
-}
-new ResizeObserver(() => (dirty = true)).observe(stage)
-document.fonts.ready.then(() => (dirty = true))
+new ResizeObserver(invalidate).observe(stage)
+document.fonts.ready.then(invalidate)
 function load(track, at = 0, autoplay = false) {
   setPlaying(false)
   song = track
@@ -590,7 +613,7 @@ $('settings').onclick = () => {
       $('previewText').textContent = preview?.text || ''
       $('previewReading').textContent = preview?.reading || ''
       refreshCaptions()
-      dirty = true
+      invalidate()
     } catch {
       if (!signal.aborted) {
         $('lang').value = lang
@@ -706,12 +729,18 @@ function mediaMatch(media) {
     estimated,
   }
 }
+// Suppress repeated empty lookups for the same playing video. Never cache failures.
+let missedTitle = null
 async function findCover(media, query, signal) {
+  if (missedTitle?.title === media.title && performance.now() < missedTitle.until) return
+  missedTitle = null
+  let successful = 0
   const { parts, marked } = query
   const timing = mediaMatch(media)
   const tracks = []
   const find = async (q) => {
     const rows = await api('search?q=' + encodeURIComponent(q.slice(0, 180)), { signal })
+    successful++
     tracks.push(...rows)
   }
   // A singer's channel name or a translated title can make the combined query fail.
@@ -723,6 +752,9 @@ async function findCover(media, query, signal) {
     await Promise.allSettled(parts.map(find))
     signal.throwIfAborted()
     track = pickCover(tracks, parts, media.duration, marked)
+  }
+  if (!tracks.length && successful === (parts.length === 1 ? 1 : parts.length + 1)) {
+    missedTitle = { title: media.title, until: performance.now() + 90000 }
   }
   if (!track || !prefs.coverLookup) return
   // Avoid selecting a previous video after an ad, skip or pause during the search.
@@ -1051,13 +1083,14 @@ async function sendCaptions() {
   }
 }
 window.addEventListener('captionstyle', () => {
+  if (!prefs.coverLookup) missedTitle = null
   if (!prefs.vocalSync) {
     vocalFailed = false
     if (hold) resumeVerse()
   }
   watchVocals()
   if (song) updateKind()
-  dirty = true
+  invalidate()
   refreshCaptions()
 })
 function enableControls(enabled) {
@@ -1073,7 +1106,6 @@ function idle(running) {
 }
 enableControls(false)
 idle(false)
-loop()
 if (desktop)
   preferencesReady.then(() => {
     if (prefs.autoListen && window.pywebview?.api?.capture) startAuto()
