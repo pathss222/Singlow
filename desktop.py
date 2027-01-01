@@ -129,6 +129,7 @@ def clean_preferences(values):
         "contrast",
         "autoListen",
         "linkPlayback",
+        "autoUpdate",
         "coverLookup",
         "wikiLookup",
         "vocalSync",
@@ -172,6 +173,10 @@ class Bridge:
         from layered import display_list
 
         return display_list()
+
+    def update_status(self):
+        import updater
+        return {"version": updater.current, "status": updater.status}
 
     def load_preferences(self):
         try:
@@ -230,7 +235,7 @@ class Bridge:
             def valid():
                 return (token == self._watch_id and not self._watch_stop.is_set()
                         and identity == self._media_identity
-                        and self.load_preferences().get("linkPlayback") is True)
+                        and self.load_preferences().get("linkPlayback", True) is True)
 
             if not identity or identity[1] != title or not valid():
                 return False
@@ -369,6 +374,8 @@ def run():
     if not server.started:
         raise RuntimeError("로컬 서비스 시작 시간이 초과됐습니다.")
     bridge = Bridge()
+    import updater
+    updater.start(bridge.load_preferences().get("autoUpdate", True))
     window = webview.create_window(
         "Singlow",
         f"http://127.0.0.1:{port}/#desktop",
@@ -383,7 +390,7 @@ def run():
     window.events.closed += bridge.hide_overlay
     try:
         webview.start(
-            gui="edgechromium", icon=str(Path(__file__).with_name("singlow.ico"))
+            gui="edgechromium", icon=str(updater.BASE / "singlow.ico")
         )
     finally:
         bridge._end_watch()
@@ -402,7 +409,11 @@ if __name__ == "__main__":
     if sys.stderr is None:
         sys.stderr = sys.stdout
     try:
-        run()
+        import updater
+        if "--base" in sys.argv:
+            run()
+        else:
+            updater.launch(run)
     except Exception:
         error = traceback.format_exc()
         path = Path(os.environ["LOCALAPPDATA"]) / "Singlow"

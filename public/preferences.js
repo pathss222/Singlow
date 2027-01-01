@@ -19,7 +19,8 @@ const defaults = {
   dim: 16,
   contrast: true,
   autoListen: true,
-  linkPlayback: false,
+  linkPlayback: true,
+  autoUpdate: true,
   searchGenre: 'all',
   coverLookup: true,
   wikiLookup: true,
@@ -154,7 +155,8 @@ export const styleControls = `
     <label class="field switch-field"><span>앱 시작 시 연속 인식<small>다음 실행부터 재생 중인 곡을 자동으로 찾아요.</small></span><input id="autoListen" type="checkbox"></label>
     <label class="field switch-field"><span>재생 앱 연동 · 실험 기능<small>재생 바, 가사 줄 이동과 재생·일시정지를 지원하는 앱에 함께 적용해요.</small></span><input id="linkPlayback" type="checkbox"></label>
     <label class="field switch-field"><span>커버곡 자동 검색<small>소리 인식과 함께 Windows 재생 제목·아티스트에서 추린 검색어를 LRCLIB에 보내요.</small></span><input id="coverLookup" type="checkbox"></label>
-    <label class="field switch-field"><span>추가 가사 검색<small>일반 검색 결과가 없을 때만 곡명과 가수를 나무위키에 보내요.</small></span><input id="wikiLookup" type="checkbox"></label>
+    <label class="field switch-field"><span>추가 가사 검색<small>기본 검색에서 가사를 찾지 못하면 나무위키에서 곡명과 가수 이름으로 검색해요.</small></span><input id="wikiLookup" type="checkbox"></label>
+    <label class="field switch-field"><span>자동 업데이트<small>앱을 켤 때 GitHub에서 새 버전을 확인하고 다음 실행 때 적용해요.</small><small id="updateStatus"></small></span><input id="autoUpdate" type="checkbox"></label>
     <label class="field switch-field"><span>자동 싱크 · 베타<small>커버곡의 보컬을 감지해 첫 가사와 간주 뒤의 시작 시점을 맞춰요.</small></span><input id="vocalSync" type="checkbox"></label>
     <label class="field switch-field"><span>배경에 맞춰 투명 자막 색 조절<small>기기에서만 밝기를 확인해요. 끄면 지정한 색을 유지해요.</small></span><input id="contrast" type="checkbox"></label>`
         : ''
@@ -163,7 +165,7 @@ export const styleControls = `
   </div>`
 export const shadeControl = slider('shade')
 
-const switches = ['shadow', 'autoListen', 'linkPlayback', 'contrast', 'coverLookup', 'wikiLookup', 'vocalSync']
+const switches = ['shadow', 'autoListen', 'linkPlayback', 'autoUpdate', 'contrast', 'coverLookup', 'wikiLookup', 'vocalSync']
 function syncForm() {
   if ($('captionDisplay')) $('captionDisplay').value = prefs.display
   for (const id of Object.keys(fields)) {
@@ -192,6 +194,14 @@ export function bindPreferences(close) {
   syncForm()
   const display = $('captionDisplay')
   if (display) {
+    const info = $('updateStatus')
+    async function refresh() {
+      if (!info.isConnected || !window.pywebview?.api?.update_status) return
+      const {version, status} = await window.pywebview.api.update_status()
+      info.textContent = [version, status].filter(Boolean).join(' · ')
+      if (status === '업데이트 확인 중') setTimeout(refresh, 1500)
+    }
+    refresh()
     display.onchange = () => {
       prefs.display = display.value
       update()
@@ -263,6 +273,7 @@ export function bindPreferences(close) {
     Object.assign(prefs, defaults, {
       autoListen: prefs.autoListen,
       linkPlayback: prefs.linkPlayback,
+      autoUpdate: prefs.autoUpdate,
       searchGenre: prefs.searchGenre,
       coverLookup: prefs.coverLookup,
       wikiLookup: prefs.wikiLookup,

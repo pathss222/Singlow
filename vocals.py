@@ -59,6 +59,9 @@ class Detector:
 
         self.np = np
         model = Path(__file__).with_name("models") / "yamnet.tflite"
+        if not model.exists():
+            from updater import BASE
+            model = BASE / "models" / "yamnet.tflite"
         self.model = Interpreter(model_content=model.read_bytes(), num_threads=1)
         self.model.allocate_tensors()
         self.input = self.model.get_input_details()[0]["index"]

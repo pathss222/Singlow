@@ -43,6 +43,8 @@ def package(build):
     shutil.copytree(project / "public", runtime / "public")
     for name in (
         "desktop.py",
+        "updater.py",
+        "windows/VERSION",
         "wiki.py",
         "catalog.py",
         "catalog.json.gz",
@@ -64,6 +66,19 @@ def package(build):
         encoding="utf-8-sig",
         newline="\r\n",
     )
+    update = build / "Singlow-Update-v1.zip"
+    with ZipFile(update, "w", compression=ZIP_DEFLATED) as z:
+        for file in sorted(runtime.iterdir()):
+            if (file.name in ("VERSION", "catalog.json.gz", "catalog-LICENSE.txt")
+                    or file.suffix == ".py" and file.name != "updater.py"):
+                z.write(file, file.name)
+        for file in sorted((runtime / "public").iterdir()):
+            if file.is_file():
+                z.write(file, file.relative_to(runtime))
+    import sys
+    sys.path.insert(0, str(project))
+    from updater import unpack
+    assert unpack(update.read_bytes()) == (runtime / "VERSION").read_text().strip()
     archive = build / "Singlow-Windows-x64.zip"
     with ZipFile(archive, "w", compression=ZIP_DEFLATED, compresslevel=6) as z:
         for file in sorted(app.rglob("*")):

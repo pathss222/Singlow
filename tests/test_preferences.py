@@ -22,6 +22,8 @@ class TestPreferences(unittest.TestCase):
                 "readingScale": 1.35,
                 "contrast": True,
                 "autoListen": False,
+                "linkPlayback": False,
+                "autoUpdate": False,
                 "coverLookup": False,
                 "vocalSync": False,
                 "shadow": True,

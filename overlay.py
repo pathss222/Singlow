@@ -13,6 +13,9 @@ from PIL import Image, ImageDraw, ImageFont, ImageFilter
 
 FONT = Path(__file__).with_name("NotoSansCJK-Bold.ttc")
 if not FONT.exists():
+    from updater import BASE
+    FONT = BASE / FONT.name
+if not FONT.exists():
     FONT = FONT.parent / "windows" / FONT.name
 
 
