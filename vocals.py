@@ -1,6 +1,9 @@
 """Local singing detection for the selected Windows playback endpoint."""
 
 import queue
+import re
+import unicodedata
+from difflib import SequenceMatcher
 import threading
 import time
 from collections import deque
@@ -90,8 +93,103 @@ class Detector:
         return float(max(labels[24:33].max(), labels[249], labels[250]))
 
 
+def compact(text):
+    return "".join(c for c in unicodedata.normalize("NFKC", text).casefold() if c.isalnum())
+
+
+class PhraseIndex:
+    """Match a transcribed fragment to timed lyrics, rejecting ambiguous repeats."""
+    def __init__(self, lines):
+        self.views = []
+        for field in ("text", "reading"):
+            text, stamps = "", []
+            for i, row in enumerate(lines):
+                value = compact(row.get(field) or row["text"])
+                start = row["time"]
+                span = min(7, lines[i + 1]["time"] - start) if i + 1 < len(lines) else 3
+                text += value
+                stamps.extend(start + span * j / len(value) for j in range(len(value)))
+            self.views.append((text, stamps))
+        raw = self.views[0][0]
+        self.lang = max(("ja", "ko", "en", "zh"), key=lambda k: len(re.findall(
+            {"ja": "[ぁ-ヿ]", "ko": "[가-힣]", "en": "[a-z]", "zh": "[一-鿿]"}[k], raw)))
+        if re.search("[ぁ-ヿ]", raw) and self.lang == "zh":
+            self.lang = "ja"
+
+    def locate(self, heard):
+        from reading import convert
+        raw = compact(heard)
+        if len(raw) < (10 if raw.isascii() else 6):
+            return
+        candidates = []
+        for (full, stamps), needle in zip(self.views, (raw, compact(convert([heard])[0]))):
+            n = len(needle)
+            if n < 6:
+                continue
+            # Seed with trigrams, then score entire windows including omissions.
+            seeds = set()
+            for i in range(0, n - 2, 2):
+                pos = full.find(needle[i:i+3])
+                while pos >= 0 and len(seeds) < 160:
+                    seeds.add(max(0, pos - i))
+                    pos = full.find(needle[i:i+3], pos + 1)
+            for start in seeds:
+                part = full[start:start+n]
+                if stamps[start+len(part)-1] - stamps[start] > 11:
+                    continue
+                score = SequenceMatcher(None, part, needle, autojunk=False).ratio()
+                if score >= .76:
+                    candidates.append((score, stamps[start]))
+        if not candidates:
+            return
+        score, stamp = max(candidates)
+        if any(abs(t-stamp) > 2 and s >= score-.09 for s, t in candidates):
+            return
+        return stamp
+
+
+_model_lock = threading.Lock()
+_model = None
+
+
+def transcribe(audio, language):
+    import sys
+    from updater import BASE
+    native=str(BASE/"native-v2")
+    if Path(native).is_dir() and native not in sys.path:sys.path.insert(0,native)
+    import _pywhispercpp as w
+    global _model
+    with _model_lock:
+        if _model is None:
+            opts = w.whisper_context_default_params()
+            opts.use_gpu = False
+            # The portable launcher always starts in the original runtime directory.
+            path = Path("native-v2/ggml-tiny.bin") if Path(native).is_dir() else Path("models/ggml-tiny.bin")
+            if not path.is_file():
+                raise FileNotFoundError(path)
+            _model = w.whisper_init_from_file_with_params(str(path), opts)
+            if _model is None:
+                raise RuntimeError("Whisper model unavailable")
+        p = w.whisper_full_default_params(w.whisper_sampling_strategy.WHISPER_SAMPLING_GREEDY)
+        p.language = language
+        p.n_threads = 3
+        p.no_context = True
+        p.temperature_inc = 0
+        p.print_progress = p.print_realtime = p.print_timestamps = False
+        p.max_tokens = 64
+        if w.whisper_full(_model, p, audio, audio.size) != 0:
+            return []
+        segments = []
+        for i in range(w.whisper_full_n_segments(_model)):
+            text = w.whisper_full_get_segment_text(_model, i)
+            if isinstance(text, bytes):
+                text = text.decode("utf8", "ignore")
+            segments.append((w.whisper_full_get_segment_t0(_model, i)/100, text))
+        return segments
+
+
 class VocalMonitor:
-    def __init__(self, selected, waiting, emit):
+    def __init__(self, selected, waiting, emit, phrases=None):
         self.selected = selected
         self.emit = emit
         self.gate = VocalGate(waiting)
@@ -99,6 +197,33 @@ class VocalMonitor:
         self.ready = threading.Event()
         self.chunks = queue.Queue(maxsize=64)
         self.tap = None
+        self.phrases = phrases
+        self.busy = threading.Event()
+        self.generation = 0
+
+    def _align(self, data, end, generation):
+        try:
+            import numpy as np
+            if not hasattr(self, "index"):
+                self.index = PhraseIndex(self.phrases)
+                self.phrases = True
+            mono = np.frombuffer(data, dtype="<i2").reshape(-1, self.channels).mean(axis=1)
+            if np.max(np.abs(mono)) < 80 or self.stop.is_set():
+                return
+            audio = np.interp(np.arange(96000)*self.rate/16000, np.arange(len(mono)), mono)
+            segments = transcribe((audio/32768).astype(np.float32), self.index.lang)
+            if self.stop.is_set() or generation != self.generation or not segments:
+                return
+            stamp = self.index.locate(" ".join(text for _, text in segments))
+            age = time.monotonic() - end
+            if stamp is not None and age < 3 and not self.stop.is_set():
+                self.emit(dict(kind="phrase", target=stamp, age=6-segments[0][0]+age))
+        except Exception:
+            self.phrases = None
+            if not self.stop.is_set():
+                self.emit(dict(kind="phraseError", age=0))
+        finally:
+            self.busy.clear()
 
     def start(self):
         threading.Thread(target=self._run, name="Singlow vocals", daemon=True).start()
@@ -147,6 +272,14 @@ class VocalMonitor:
             from desktop import playback_device
 
             self.continue_flag = pa.paContinue
+            if self.selected.startswith("app:"):
+                from desktop import AppStream
+                self.rate,self.channels=48000,2
+                detector=Detector(self.rate,self.channels)
+                with AppStream(self.selected[4:],self._feed) as stream:
+                    self.ready.set()
+                    self._process(detector,stream)
+                return
             with pa.PyAudio() as driver:
                 device = playback_device(driver, self.selected)
                 self.rate = int(device["defaultSampleRate"])
@@ -174,6 +307,8 @@ class VocalMonitor:
 
     def _process(self, detector, stream):
         data = bytearray()
+        window = bytearray()
+        second = self.rate * self.channels * 2
         previous = None
         while not self.stop.is_set():
             try:
@@ -184,8 +319,18 @@ class VocalMonitor:
                 continue
             if previous is not None and now - previous > 0.5:
                 data.clear()
+                window.clear()
+                self.generation += 1
                 self.gate = VocalGate(self.gate.waiting)
             previous = now
+            if self.phrases:
+                window.extend(chunk)
+                if len(window) >= 6*second:
+                    if not self.busy.is_set():
+                        self.busy.set()
+                        threading.Thread(target=self._align, daemon=True,
+                            args=(bytes(window[-6*second:]), now, self.generation)).start()
+                    del window[:3*second]
             data.extend(chunk)
             if len(data) < detector.block:
                 continue

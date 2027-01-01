@@ -1,0 +1,77 @@
+#app[hidden],#practicePage[hidden]{display:none!important}
+#practicePage {height:100dvh;overflow:auto;background:linear-gradient(150deg,#1b2431,#10131c);padding:0 clamp(16px,4vw,86px) 28px}
+.practiceBar,#studio {max-width:1500px;margin:auto}
+.practiceBar {display:flex;align-items:center;gap:20px;padding:16px 0;border-bottom:1px solid #ffffff1c;margin-bottom:18px}
+.practiceBar h1 {margin:0;font-size:21px}
+#leavePractice {font-size:15px;color:#bdded5;border-radius:10px;padding:10px 14px;background:#b8ddcd12}
+#leavePractice:hover {background:#b8ddcd27}
+#studio .score {min-width:0}
+#studio #sheet {max-width:max(540px,calc((100dvh - 420px)*2.07));margin:auto}
+#studio #takes {padding-bottom:2px}
+#practice { background:#b6dacf18; color:#cbede3; border:1px solid #b8ddcd49; padding:0 15px }
+#wrongSong {font-size:13px;color:#c9d5e7}
+#studio {font-size:14px;color:#d1d8e7;}
+#studio button, #studio .soft, #studio select, .settingPage button {padding:8px 12px;border-radius:11px;border:1px solid #cdd9ff28;background:#e1e9ff08;min-height:36px;}
+#studio button:hover,.settingPage button:hover {background:#d2deff18}
+#studio button[aria-pressed=true], #studio .primary {background:#b8d6cc;color:#142825;}
+#studio label {display:inline-flex;align-items:center;gap:6px;}
+#studio p, #studio small, .settingPage small {font-size:13px;color:#aebbd1;line-height:1.55;margin:8px 0;display:block}
+.studioHead, #tools, .lineControls, .practiceSeek, #takes {display:flex;align-items:center;gap:8px;flex-wrap:wrap;}
+#practiceName {font-size:18px;color:#fff;flex:1;min-width:90px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.studioGrid {display:grid;grid-template-columns:minmax(0,1fr) minmax(215px,29%);gap:18px}
+#studio aside {min-height:0;display:flex;flex-direction:column;}
+#cueList {position:relative;flex:1 1 0;overflow:auto;min-height:120px;scrollbar-width:thin}
+#cueList button {text-align:left;justify-content:start;display:block;width:100%;white-space:normal;overflow-wrap:anywhere;border:0;background:none;padding:10px;line-height:1.5;color:#a8b4c8}
+#cueList button[aria-current] {color:#d4f6e9;background:#b5e4d817}
+.lineControls {justify-content:space-between;margin:7px 0;}
+#paper {margin-top:9px;border-radius:16px;overflow:hidden;background:linear-gradient(150deg,#131c2a,#11141e);border:1px solid #ffffff12}
+#sheet {width:100%;display:block;touch-action:none;cursor:crosshair;}
+#tools input[type=color] {width:32px;height:34px;border:none;background:none;}
+#tools #penWidth {width:78px;}
+#studio input[type=range] {appearance:auto;accent-color:#bde1da}
+#musicSeek {flex:1;}
+#studio .practiceSeek {flex-wrap:nowrap;font-variant-numeric:tabular-nums}
+#takes {border-top:1px solid #ffffff21;padding-top:13px;margin-top:12px}
+#takes audio {height:36px;flex:1;min-width:210px;}
+#takes select {max-width:230px;}
+#studio #rec {color:#ffb5bb;}
+#studio #rec.recording {background:#8e3044;color:white;}
+#panel:has(#prefTabs) {width:min(640px,95vw);padding:22px 26px;}
+#styleControls:has(#prefTabs) {display:block}
+#prefTabs {display:flex;gap:4px;padding:4px;background:#141b28;border-radius:14px;margin-bottom:18px;}
+#prefTabs button {flex:1;padding:10px 4px;color:#a8b6cb;font-weight:600;border-radius:10px;}
+#prefTabs button[aria-pressed=true] {background:#38455b;color:white;}
+.settingPage {min-height:270px}
+#styleControls .settingPage .field {min-height:46px;margin-bottom:6px}
+.settingPage > .shelfTabs,.settingPage > .row {margin:10px 0;}
+.settingPage select {max-width:56%;}
+.settingPage #audioSetup,.settingPage #changes {width:100%;margin:10px 0}
+#positionBox {height:124px;margin:14px 4px 24px;position:relative;border:1px solid #ffffff30;border-radius:12px;background:linear-gradient(135deg,#36415a,#111825)}
+#anchorDot {position:absolute;transform:translate(-50%,-50%);touch-action:none;cursor:grab;background:#455574;color:#fff}
+.line .original,.line .hangul,.tone-preview,#all button {font-family:var(--custom-font,Pretendard),sans-serif}
+.reverseText .line {display:flex;flex-direction:column-reverse}
+.softFade #stage .line {transition:opacity .15s ease;}
+#stage.ended .line {opacity:0!important;}
+#app .actions {gap:clamp(7px,1vw,16px)}
+@media(max-width:1180px){#library span {display:none} #app #practice {padding:0 10px}}
+@media(max-width:880px){#wrongSong {font-size:12px} #app #practice {font-size:13px;padding:0 8px} #app .actions{gap:6px}}
+@media(max-width:780px){
+.studioGrid{display:block}#cueList{max-height:160px}
+#app header {height:auto;grid-template-columns:auto 1fr;padding-block:7px}
+#app .actions {grid-column:1/-1;justify-self:stretch;justify-content:space-between}
+#panel:has(#prefTabs){padding:15px}
+#prefTabs {font-size:13px}
+#wrongSong{max-width:55px;white-space:normal}
+}
+
+.mini #app {display:flex;flex-direction:column;justify-content:space-evenly;min-height:0;height:100vh;padding:6px 20px}
+.mini #app :is(header,#stage,.size-buttons,.reading-toggle,#favorite,#wrongSong,.sync,#list,#full,#kind){display:none!important}
+.mini #app .track,.mini #app footer {display:block;margin:0;padding:0;width:100%}
+.mini #app .track {display:flex;align-items:center;gap:12px}
+.mini #app .track .cover {display:flex;width:48px;height:48px;background-size:cover}
+.mini #app .cover[style*="url"] svg {visibility:hidden}
+.mini #app .controls{display:flex;justify-content:center;position:relative;margin:5px 0}
+.mini #app .views{display:flex;position:absolute;right:0;top:10px}
+.mini #app #mini {display:block}
+.mini #app #play {width:44px;height:44px}
+.mini #app .timeline {margin:4px 0}

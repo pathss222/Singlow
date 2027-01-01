@@ -1,4 +1,4 @@
-"""Singlow for Windows. No microphone is opened by the desktop capture bridge."""
+"""Singlow for Windows. Practice recordings remain separate from recognition."""
 
 import asyncio
 import hashlib
@@ -11,6 +11,387 @@ import sys
 import threading
 import time
 from pathlib import Path
+import ctypes as c
+from ctypes import wintypes as w
+if os.name=="nt":
+    user = c.WinDLL("user32",use_last_error=True)
+    kernel = c.WinDLL("kernel32",use_last_error=True)
+    kernel.OpenProcess.restype=w.HANDLE
+    kernel.QueryFullProcessImageNameW.argtypes=[w.HANDLE,w.DWORD,w.LPWSTR,c.POINTER(w.DWORD)]
+    kernel.CloseHandle.argtypes=[w.HANDLE]
+    user.GetForegroundWindow.restype=w.HWND
+    user.GetWindowRect.argtypes=[w.HWND,c.POINTER(w.RECT)]
+    user.GetWindowThreadProcessId.argtypes=[w.HWND,c.POINTER(w.DWORD)]
+    user.IsWindowVisible.argtypes=[w.HWND]
+    user.GetWindowTextLengthW.argtypes=[w.HWND]
+
+def apps():
+    found={}
+    @c.WINFUNCTYPE(w.BOOL,w.HWND,w.LPARAM)
+    def visit(hwnd,unused):
+        if user.IsWindowVisible(hwnd) and user.GetWindowTextLengthW(hwnd):
+            pid=w.DWORD()
+            user.GetWindowThreadProcessId(hwnd,c.byref(pid))
+            h=kernel.OpenProcess(0x1000,False,pid.value)
+            if h:
+                try:
+                    buf=c.create_unicode_buffer(2048)
+                    n=w.DWORD(2048)
+                    if kernel.QueryFullProcessImageNameW(h,0,buf,c.byref(n)):
+                        name=Path(buf.value).name
+                        if pid.value!=os.getpid() and name.lower() not in ("explorer.exe","shellexperiencehost.exe"):
+                            found.setdefault(name,pid.value)
+                finally:
+                    kernel.CloseHandle(h)
+        return True
+    user.EnumWindows(visit,0)
+    return found
+
+
+class AppStream:
+    def __init__(self, name, callback):
+        self.pid=apps().get(name)
+        if not self.pid or sys.getwindowsversion().build<20348:
+            raise ValueError("선택한 앱을 열고 Windows의 앱별 소리 인식 지원을 확인해 주세요.")
+        self.stop=threading.Event()
+        self.callback=callback
+        self.failed=False
+
+    def _run(self):
+        from updater import BASE
+        sink=c.WINFUNCTYPE(c.c_int,c.c_void_p,c.c_uint)
+        @sink
+        def push(ptr,n):
+            if self.stop.is_set():
+                return 0
+            if n:
+                self.callback(c.string_at(ptr,n*4) if ptr else bytes(n*4),n,None,0)
+            return 1
+        try:
+            dll=c.WinDLL(str((BASE/"native-v2" if (BASE/"native-v2").is_dir() else BASE)/"loopback.dll"))
+            dll.captureApp.argtypes=[w.DWORD,sink]
+            self.failed=dll.captureApp(self.pid,push)!=0
+        finally:
+            self.stop.set()
+
+    def is_active(self):
+        return not self.stop.is_set()
+
+    def __enter__(self):
+        self.thread=threading.Thread(target=self._run,daemon=True)
+        self.thread.start()
+        return self
+
+    def __exit__(self,*args):
+        self.stop.set()
+        self.thread.join(1)
+
+
+def foreground_fullscreen():
+    hwnd=user.GetForegroundWindow()
+    pid=w.DWORD()
+    user.GetWindowThreadProcessId(hwnd,c.byref(pid))
+    if not hwnd or pid.value==os.getpid():return False
+    rect=w.RECT()
+    if not user.GetWindowRect(hwnd,c.byref(rect)):return False
+    from layered import monitors
+    return any(rect.left==a.bounds.left and rect.top==a.bounds.top and
+               rect.right==a.bounds.right and rect.bottom==a.bounds.bottom for _,a in monitors())
+
+
+def installed_fonts():
+    import winreg
+    paths={}
+    for root,base in ((winreg.HKEY_LOCAL_MACHINE,Path(os.environ["WINDIR"])/"Fonts"),
+                      (winreg.HKEY_CURRENT_USER,Path(os.environ["LOCALAPPDATA"])/"Microsoft/Windows/Fonts")):
+        try:
+            with winreg.OpenKey(root,r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Fonts") as key:
+                for i in range(winreg.QueryInfoKey(key)[1]):
+                    name,path,_=winreg.EnumValue(key,i)
+                    file=base/path
+                    if file.suffix.lower() in (".ttf",".otf",".ttc") and file.is_file():
+                        paths[name.split(" (")[0]]=str(file)
+        except OSError:
+            pass
+    return paths
+
+
+def startup(enabled):
+    import winreg
+    from updater import BASE
+    exe=BASE.parent/"Singlow.exe"
+    if not exe.is_file():raise FileNotFoundError()
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER,r"Software\Microsoft\Windows\CurrentVersion\Run") as key:
+        if enabled:winreg.SetValueEx(key,"Singlow",0,winreg.REG_SZ,f'"{exe}"')
+        else:
+            try:winreg.DeleteValue(key,"Singlow")
+            except FileNotFoundError:pass
+
+
+def vk(text):
+    tokens=text.split("+")
+    codes={"Space":32,"Left":37,"Up":38,"Right":39,"Down":40,**{"F"+str(i):111+i for i in range(1,13)}}
+    mod=0x4000
+    for name in tokens[:-1]:mod|={"Alt":1,"Ctrl":2,"Shift":4}[name]
+    return mod,codes.get(tokens[-1],ord(tokens[-1][0]))
+
+
+class Shortcuts:
+    def __init__(self):
+        self.lock=threading.Lock()
+        self.thread=None
+        self.stop=threading.Event()
+        self.keys={}
+
+    def configure(self,keys):
+        with self.lock:
+            if keys==self.keys:return self.conflicts if keys else []
+            self.stop.set()
+            if self.thread:self.thread.join(1)
+            self.keys=keys
+            self.conflicts=[]
+            if keys:
+                self.stop=threading.Event()
+                ready=threading.Event()
+                self.thread=threading.Thread(target=self._run,args=(keys,self.stop,ready),daemon=True)
+                self.thread.start()
+                ready.wait(1)
+            return self.conflicts
+
+    def _run(self,keys,stop,ready):
+        import webview
+        bound={}
+        try:
+            for i,(action,key) in enumerate(keys.items(),1):
+                if user.RegisterHotKey(None,i,*vk(key)):bound[i]=action
+                else:self.conflicts.append(key)
+            ready.set()
+            msg=w.MSG()
+            while not stop.wait(.04):
+                while user.PeekMessageW(c.byref(msg),None,0x312,0x312,1):
+                    if msg.wParam in bound and webview.windows:
+                        webview.windows[0].run_js("window.singlowKey?.("+json.dumps(bound[msg.wParam])+")")
+        finally:
+            for i in bound:user.UnregisterHotKey(None,i)
+
+
+class WindowsTools:
+    def thumbnail(self,title):
+        import base64
+        from media_session import _manager
+        async def read():
+            from winrt.windows.storage.streams import DataReader
+            session=(await _manager()).get_current_session()
+            if not session:return
+            meta=await session.try_get_media_properties_async()
+            if not meta or meta.title.strip()!=title or not meta.thumbnail:return
+            stream=await meta.thumbnail.open_read_async()
+            try:
+                if not 0<stream.size<=2_000_000 or stream.content_type not in ("image/jpeg","image/png"):return
+                reader=DataReader(stream)
+                data=bytearray(await reader.load_async(stream.size))
+                reader.read_bytes(data)
+                return "data:"+stream.content_type+";base64,"+base64.b64encode(data).decode()
+            finally:stream.close()
+        try:return asyncio.run(asyncio.wait_for(read(),2))
+        except Exception:return None
+
+    def mini_player(self,on):
+        from System import Action
+        from System.Windows.Forms import FormWindowState
+        from System.Drawing import Size
+        form=self._window.native
+        def change():
+            if on and not getattr(self,"_size",None):
+                self._size=(form.Bounds,form.WindowState)
+                form.WindowState=FormWindowState.Normal
+                form.TopMost=True
+                form.Size=Size(510,225)
+            elif not on and getattr(self,"_size",None):
+                form.TopMost=False
+                bounds,state=self._size
+                form.Bounds=bounds
+                form.WindowState=state
+                self._size=None
+        form.BeginInvoke(Action(change))
+
+    def app_names(self):
+        return sorted(apps(),key=str.lower) if sys.getwindowsversion().build>=20348 else []
+
+    def font_names(self):
+        return sorted(installed_fonts())
+
+    def set_startup(self,on):
+        startup(on is True)
+
+    def set_keys(self,keys):
+        return self._keys.configure(clean_preferences(dict(keys=keys)).get("keys",{}))
+
+    def is_background(self):
+        return self._hidden
+
+    def _attach(self,window):
+        self._hidden=False
+        self._window=window
+        self._tray=None
+        self._quit=False
+        def state(hidden):
+            self._hidden=hidden
+            try:window.run_js("window.singlowBackground?.("+json.dumps(hidden)+")")
+            except Exception:pass
+        def show(*_):
+            def reveal():
+                window.show()
+                window.restore()
+                state(False)
+            threading.Thread(target=reveal,daemon=True).start()
+        def quit_now(*_):
+            self._quit=True
+            threading.Thread(target=window.destroy,daemon=True).start()
+        def setup():
+            from System import Action
+            from System.Windows.Forms import NotifyIcon, ContextMenuStrip
+            from System.Drawing import Icon
+            from updater import BASE
+            def make():
+                if self._tray:return
+                tray=NotifyIcon()
+                tray.Icon=Icon(str(BASE/"singlow.ico"))
+                tray.Text="Singlow"
+                tray.DoubleClick+=show
+                tray.ContextMenuStrip=ContextMenuStrip()
+                item=tray.ContextMenuStrip.Items.Add("Singlow 열기")
+                item.Click+=show
+                item=tray.ContextMenuStrip.Items.Add("종료")
+                item.Click+=quit_now
+                self._tray=tray
+            window.native.BeginInvoke(Action(make))
+        def closing():
+            if not self._quit and self._tray and self.load_preferences().get("tray",True):
+                self._tray.Visible=True
+                def hide():
+                    window.hide()
+                    state(True)
+                threading.Thread(target=hide,daemon=True).start()
+                return False
+            if self._tray:self._tray.Dispose()
+        def removed():
+            self._keys.configure({})
+        window.events.shown+=setup
+        window.events.closing+=closing
+        window.events.closed+=removed
+        window.events.minimized+=lambda:state(True)
+        window.events.restored+=lambda:state(False)
+        window.events.maximized+=lambda:state(False)
+
+    def storage_info(self):
+        folder=self._prefs_path().parent
+        usage=sum(p.stat().st_size for p in folder.rglob("*") if p.is_file()) if folder.exists() else 0
+        return f"내 PC 저장 공간 {usage/1048576:.1f} MB · 백업에 녹음은 포함되지 않아요."
+
+    def storage_action(self,action):
+        import webview,sqlite3,tempfile,zipfile,shutil,contextlib
+        folder=self._prefs_path().parent
+        folder.mkdir(exist_ok=True,parents=True)
+        if action=="clearCache":
+            from updater import BASE as BASE_PATH
+            count=0
+            for d in (folder/"cache",BASE_PATH/"__pycache__"):
+                if not d.is_dir() or d.is_symlink() or d.is_junction():continue
+                for file in d.iterdir():
+                    if file.is_file() and file.suffix.lower() in (".pyc",".tmp",".cache"):
+                        count+=file.stat().st_size
+                        file.unlink()
+            return f"캐시 {count/1048576:.2f} MB 정리 완료 · "+self.storage_info()
+        if action not in ("backup","restore"):raise ValueError()
+        win=webview.windows[0]
+        choice=win.create_file_dialog(webview.FileDialog.SAVE if action=="backup" else webview.FileDialog.OPEN,
+              save_filename="Singlow-backup.zip" if action=="backup" else "",
+              file_types=("Singlow (*.zip)",))
+        if not choice:return "취소했어요."
+        path=Path(choice if isinstance(choice,str) else choice[0])
+        if path.suffix.lower()!=".zip":raise ValueError()
+        pattern=r"(?:captions\.json|library\.db|(?:covers|lyrics)/[0-9a-f]{64}\.json)"
+        with tempfile.TemporaryDirectory(dir=folder) as d:
+            temp=Path(d)
+            if action=="backup":
+                self.library_list()
+                with contextlib.closing(sqlite3.connect(folder/"library.db")) as src, contextlib.closing(sqlite3.connect(temp/"library.db")) as out:
+                    src.backup(out)
+                with zipfile.ZipFile(path,"w",zipfile.ZIP_DEFLATED) as z:
+                    z.write(temp/"library.db","library.db")
+                    z.writestr("captions.json",json.dumps(self.load_preferences()))
+                    for name in ("covers","lyrics"):
+                        for p in (folder/name).glob("*.json"):
+                            rel=p.relative_to(folder).as_posix()
+                            if re.fullmatch(pattern,rel):z.write(p,rel)
+                return "백업 완료"
+
+            with zipfile.ZipFile(path) as z:
+                names=z.namelist()
+                if not {"captions.json","library.db"}.issubset(names) or sum(m.file_size for m in z.infolist())>300_000_000:raise ValueError()
+                for name in names:
+                    if not re.fullmatch(pattern,name):raise ValueError()
+                    dst=temp/name
+                    dst.parent.mkdir(exist_ok=True)
+                    dst.write_bytes(z.read(name))
+                prefs=clean_preferences(json.loads((temp/"captions.json").read_bytes()))
+                prefs["startup"]=self.load_preferences().get("startup",False)
+                (temp/"captions.json").write_text(json.dumps(prefs),encoding="utf8")
+            with contextlib.closing(sqlite3.connect(temp/"library.db")) as db:
+                db.execute("PRAGMA trusted_schema=OFF")
+                if db.execute("PRAGMA integrity_check").fetchone()[0]!="ok":raise ValueError()
+                if db.execute("SELECT count(*) FROM sqlite_master WHERE type IN ('trigger','view')").fetchone()[0]:raise ValueError()
+                db.execute("SELECT id,title,artist,body,played,favorite,edits FROM songs LIMIT 1")
+            with self._lock:
+                for name in names:
+                    dest=folder/name
+                    dest.parent.mkdir(exist_ok=True)
+                    os.replace(temp/name,dest)
+            return "복원 완료"
+
+
+
+component_status=""
+def install_components():
+    import updater, zipfile, httpx
+    global component_status
+    dest=updater.BASE/"native-v2"
+    if dest.is_dir() or ((updater.BASE/"loopback.dll").exists() and (updater.BASE/"models/ggml-tiny.bin").exists()):
+        return
+    component_status="음성 모델과 앱별 인식 모듈을 받는 중이에요."
+    try:
+        tag="v1.4.0"
+        name="Singlow-Runtime-v2.zip"
+        with tempfile.TemporaryDirectory(dir=updater.BASE) as tmp, httpx.Client(timeout=60,follow_redirects=True,trust_env=False) as client:
+            release=client.get(f"https://api.github.com/repos/{updater.REPO}/releases/tags/{tag}").raise_for_status().json()
+            entry=next(a for a in release["assets"] if a["name"]==name)
+            if not 0<entry["size"]<100_000_000:raise ValueError()
+            path=Path(tmp)/name
+            digest=hashlib.sha256()
+            with client.stream("GET",f"https://github.com/{updater.REPO}/releases/download/{tag}/{name}") as res, path.open("wb") as f:
+                res.raise_for_status()
+                for chunk in res.iter_bytes():
+                    if f.tell()+len(chunk)>entry["size"]:raise ValueError()
+                    digest.update(chunk)
+                    f.write(chunk)
+            if path.stat().st_size!=entry["size"] or "sha256:"+digest.hexdigest()!=entry["digest"]:raise ValueError()
+            out=Path(tmp)/"ready"
+            out.mkdir()
+            with zipfile.ZipFile(path) as z:
+                names=z.namelist()
+                if len(names)>20 or sum(i.file_size for i in z.infolist())>110_000_000:raise ValueError()
+                if not {"loopback.dll","ggml-tiny.bin","_pywhispercpp.cp312-win_amd64.pyd"}.issubset(names):raise ValueError()
+                for n in names:
+                    if not re.fullmatch(r"[a-zA-Z0-9_-]+(?:\.cp312-win_amd64)?\.(?:dll|txt|bin|pyd)",n):raise ValueError()
+                    with (out/n).open("xb") as f:f.write(z.read(n))
+            if hashlib.sha256((out/"ggml-tiny.bin").read_bytes()).hexdigest()!="be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21":raise ValueError()
+            out.rename(dest)
+        component_status=""
+    except Exception:
+        component_status="음성 구성 요소를 받지 못했어요. 다음 실행 때 다시 시도해요."
+
+
 
 
 def downmix(data, channels, rate):
@@ -76,6 +457,18 @@ def playback_device(driver, selected):
 
 def system_sample(stop, selected="", seconds=5):
     import pyaudiowpatch as pa
+    if selected.startswith("app:"):
+        buf = bytearray()
+        def feed(chunk,*_):
+            buf.extend(chunk)
+        goal = 48000 * seconds * 4
+        with AppStream(selected[4:],feed) as stream:
+            deadline = time.monotonic()+seconds+5
+            while len(buf)<goal:
+                if stop.wait(.02):raise InterruptedError()
+                if not stream.is_active() or time.monotonic()>deadline:
+                    raise ValueError("선택한 앱의 소리를 받지 못했어요.")
+        return downmix(buf[:goal],2,48000),time.time()*1000
 
     with pa.PyAudio() as driver:
         device = playback_device(driver, selected)
@@ -115,6 +508,20 @@ def clean_preferences(values):
     if not isinstance(values, dict):
         return {}
     result = {}
+    for k in ("shortcuts", "outsideKeys", "tray", "skipAds", "mixMode", "reverseText",
+              "hideFull", "fade", "startup"):
+        if type(values.get(k)) is bool:
+            result[k] = values[k]
+    for k in ("posX", "posY"):
+        if type(values.get(k)) in (float, int) and 0 <= values[k] <= 1:
+            result[k] = values[k]
+    for k in ("font", "targetApp"):
+        if isinstance(values.get(k), str) and len(values[k]) < 200:
+            result[k] = values[k]
+    if isinstance(values.get("keys"), dict):
+        result["keys"] = {k: v for k,v in values["keys"].items()
+                          if k in ("overlay","minus","plus","resync","play") and
+                          isinstance(v,str) and re.fullmatch(r"(?:Ctrl|Alt|Shift)(?:\+(?:Ctrl|Alt|Shift)){0,2}\+(?:[A-Z0-9]|Left|Right|Up|Down|Space|F[1-9]|F1[0-2])",v)}
     if values.get("searchGenre") in ("all", "jp", "kr", "en", "zh"):
         result["searchGenre"] = values["searchGenre"]
     display = values.get("display")
@@ -134,6 +541,7 @@ def clean_preferences(values):
         "coverLookup",
         "wikiLookup",
         "vocalSync",
+        "phraseSync",
     ):
         if isinstance(values.get(key), bool):
             result[key] = values[key]
@@ -166,8 +574,10 @@ def song_identity(title, artist):
     return title.strip(), (artist_names(artist.strip()) or ("",))[0]
 
 
-class Bridge:
+class Bridge(WindowsTools):
     def __init__(self):
+        self._keys = Shortcuts()
+        self._hidden = False
         self._stop = threading.Event()
         self._lock = threading.Lock()
         self._captions = None
@@ -192,7 +602,7 @@ class Bridge:
 
     def update_status(self):
         import updater
-        return {"version": updater.current, "status": updater.status}
+        return {"version": updater.current, "status": component_status or updater.status}
 
     def load_preferences(self):
         try:
@@ -272,10 +682,128 @@ class Bridge:
             Path(f.name).unlink(missing_ok=True)
         return True
 
+    def _library(self, sql, args=(), prune=False):
+        import sqlite3
+        from contextlib import closing
+        folder = self._prefs_path().parent
+        folder.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(folder / "library.db")) as db, db:
+            db.row_factory = sqlite3.Row
+            db.execute("""CREATE TABLE IF NOT EXISTS songs (
+                id TEXT PRIMARY KEY, title TEXT, artist TEXT, body TEXT, played INTEGER,
+                favorite INTEGER DEFAULT 0, edits TEXT DEFAULT '{}')""")
+            db.execute("CREATE TABLE IF NOT EXISTS timing (id TEXT PRIMARY KEY, points TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS practice (id TEXT PRIMARY KEY, data TEXT)")
+            db.execute("CREATE TABLE IF NOT EXISTS custom (id TEXT PRIMARY KEY, data TEXT)")
+            rows = [dict(row) for row in db.execute(sql, args)]
+            if prune:
+                db.execute("""DELETE FROM songs WHERE favorite=0 AND edits='{}' AND id NOT IN (SELECT id FROM timing)
+                    AND id NOT IN (SELECT id FROM practice)
+                    AND id NOT IN (SELECT id FROM songs ORDER BY played DESC LIMIT 50)""")
+            return rows
+
+    def remember_track(self, track):
+        data = {k:track[k] for k in ("title","artist","text","duration","source","readings","edition") if k in track}
+        if len(data["text"]) > 60000:
+            raise ValueError("Track too large")
+        identity = [data["title"], data["artist"], data["text"].replace("\r\n", "\n"), data.get("edition","")]
+        uid = hashlib.sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
+        rows = self._library("""INSERT INTO songs(id,title,artist,body,played) VALUES(?,?,?,?,?)
+            ON CONFLICT(id) DO UPDATE SET played=excluded.played,body=excluded.body
+            RETURNING id,favorite,edits""", (uid, data["title"], data["artist"],
+                json.dumps(data, ensure_ascii=False), time.time_ns()), True)
+        timing = self._library("SELECT points FROM timing WHERE id=?", (uid,))
+        return dict(rows[0], points=json.loads(timing[0]["points"]) if timing else [])
+
+    def library_timing(self, uid, points):
+        if not points:
+            self._library("DELETE FROM timing WHERE id=?", (uid,))
+        else:
+            self._library("INSERT OR REPLACE INTO timing VALUES(?,?)", (uid, json.dumps(points)))
+        return True
+
+    def library_list(self, favorites=False):
+        return self._library("""SELECT id,title,artist,favorite,edits!='{}' AS edited
+            FROM songs WHERE (?=0 OR favorite=1) ORDER BY played DESC""", (int(favorites),))
+
+    def library_track(self, uid):
+        rows = self._library("SELECT body FROM songs WHERE id=?", (uid,))
+        return json.loads(rows[0]["body"]) if rows else None
+
+    def library_star(self, uid, enabled):
+        return bool(self._library("UPDATE songs SET favorite=? WHERE id=? RETURNING id",
+                                  (int(bool(enabled)), uid)))
+
+    def library_edit(self, uid, edits):
+        if not isinstance(edits, dict) or len(edits) > 1200:
+            return False
+        return bool(self._library("UPDATE songs SET edits=? WHERE id=? RETURNING id",
+                                   (json.dumps(edits, ensure_ascii=False), uid)))
+
+    def library_remove(self, uid):
+        self._library("DELETE FROM timing WHERE id=?", (uid,))
+        self._library("DELETE FROM practice WHERE id=?", (uid,))
+        self._library("DELETE FROM songs WHERE id=?", (uid,))
+
+    def practice_notes(self, uid, data=None):
+        if data is not None:
+            self._library("INSERT OR REPLACE INTO practice VALUES(?,?)",
+                          (uid, json.dumps(data,ensure_ascii=False)))
+            return True
+        rows = self._library("SELECT data FROM practice WHERE id=?", (uid,))
+        return json.loads(rows[0]["data"]) if rows else {}
+
+    def custom_data(self, name, data=None):
+        if name not in ("dictionary","styles"):
+            raise ValueError()
+        if data is not None:
+            self._library("INSERT OR REPLACE INTO custom VALUES(?,?)",
+                          (name,json.dumps(data,ensure_ascii=False)))
+            return True
+        rows = self._library("SELECT data FROM custom WHERE id=?", (name,))
+        return json.loads(rows[0]["data"]) if rows else {}
+
+    def _takes(self, uid):
+        if not re.fullmatch(r"[0-9a-f]{64}|free",uid):
+            raise ValueError()
+        return self._prefs_path().parent / "recordings" / uid
+
+    def recordings(self, uid):
+        folder = self._takes(uid)
+        return sorted([p.stem for p in folder.glob("*.webm") if p.stem.isdigit()], reverse=True)
+
+    def recording_save(self, uid, encoded):
+        import base64
+        if len(encoded)>32000000:
+            raise ValueError()
+        data=base64.b64decode(encoded,validate=True)
+        if not data.startswith(bytes.fromhex("1a45dfa3")):
+            raise ValueError()
+        folder=self._takes(uid)
+        folder.mkdir(parents=True,exist_ok=True)
+        key=str(time.time_ns()//1000000)
+        with (folder/(key+".webm")).open("xb") as f:
+            f.write(data)
+        return key
+
+    def recording_read(self, uid, key):
+        import base64
+        if key not in self.recordings(uid):
+            raise ValueError()
+        return base64.b64encode((self._takes(uid)/(key+".webm")).read_bytes()).decode()
+
+    def recording_delete(self, uid, key):
+        if key in self.recordings(uid):
+            (self._takes(uid)/(key+".webm")).unlink()
+
+    def recording_folder(self, uid):
+        folder=self._takes(uid)
+        folder.mkdir(parents=True,exist_ok=True)
+        os.startfile(str(folder))
+
     def media(self):
         from media_session import current_media
-
-        return current_media()
+        return current_media(self.load_preferences().get("targetApp",""))
 
     def watch_playback(self, token, enabled, cover_title=None):
         from media_session import follow
@@ -300,7 +828,7 @@ class Bridge:
             self._watch_stop.set()
             if enabled:
                 self._watch_stop = threading.Event()
-                follow(self._watch_stop, cover_title, emit)
+                follow(self._watch_stop, cover_title, emit, self.load_preferences().get("targetApp",""))
 
     def control_media(self, token, title, action, seconds=None):
         from media_session import control
@@ -317,7 +845,7 @@ class Bridge:
                 return False
             return control(identity, action, seconds, valid)
 
-    def watch_vocals(self, token, enabled, selected="", waiting=False):
+    def watch_vocals(self, token, enabled, selected="", waiting=False, phrases=None):
         from vocals import VocalMonitor
 
         def emit(change):
@@ -335,7 +863,7 @@ class Bridge:
                 self._vocals.stop.set()
                 self._vocals = None
             if enabled:
-                self._vocals = VocalMonitor(selected, waiting, emit)
+                self._vocals = VocalMonitor(selected, waiting, emit, phrases)
                 self._vocals.start()
 
     def _end_watch(self):
@@ -451,7 +979,10 @@ def run():
         raise RuntimeError("로컬 서비스 시작 시간이 초과됐습니다.")
     bridge = Bridge()
     import updater
-    updater.start(bridge.load_preferences().get("autoUpdate", True))
+    enabled=bridge.load_preferences().get("autoUpdate", True)
+    updater.start(enabled)
+    if enabled and updater.current:
+        threading.Thread(target=install_components,daemon=True).start()
     window = webview.create_window(
         "Singlow",
         f"http://127.0.0.1:{port}/#desktop",
@@ -461,6 +992,7 @@ def run():
         min_size=(480, 200),
         background_color="#171c25",
     )
+    bridge._attach(window)
     window.events.closed += bridge._end_watch
     window.events.closed += bridge.cancel
     window.events.closed += bridge.hide_overlay

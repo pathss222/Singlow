@@ -7,6 +7,7 @@
     <link rel="icon" href="logo.svg" />
     <title>Singlow · 한글 발음 노래방</title>
     <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="studio.css" />
   </head>
   <body>
     <main id="app">
@@ -25,6 +26,10 @@
           </button>
         </div>
         <div class="row actions">
+          <button class="pill" id="practice" hidden>노래 연습</button>
+          <button id="library" hidden title="보관함 · 최근 재생과 즐겨찾기" aria-label="보관함">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v16M9 4v16M14 5l5 15"/></svg><span>보관함</span>
+          </button>
           <button class="pill primary" id="listen">
             <i data-icon="monitor-speaker"></i><span>탭 소리 인식</span>
           </button>
@@ -34,7 +39,7 @@
           <button id="overlay" title="화면 아래에 투명 자막 표시" aria-pressed="false" hidden>
             투명 자막
           </button>
-          <button id="settings" aria-label="자막 설정" title="자막 설정">
+          <button id="settings" aria-label="설정" title="설정">
             <i data-icon="settings"></i>
           </button>
         </div>
@@ -48,6 +53,8 @@
             ><button id="resumeVerse" hidden title="지금 다음 가사 시작">바로 이어가기</button>
           </div>
         </div>
+        <button id="favorite" hidden title="즐겨찾기" aria-label="즐겨찾기" aria-pressed="false">☆</button>
+        <button id="wrongSong" hidden title="이 노래가 아니에요">다른 곡 찾기</button>
         <div class="size-buttons row" role="group" aria-label="자막 크기">
           <button id="smaller" aria-label="글자 작게" title="글자 작게">가−</button>
           <button id="larger" aria-label="글자 크게" title="글자 크게">가+</button>
@@ -101,12 +108,17 @@
           </div>
           <div class="views row">
             <button id="list"><i data-icon="list-music"></i><span>전체 가사</span></button>
+            <button id="mini" hidden>미니</button>
             <button id="full" title="전체 화면" aria-label="전체 화면">
               <i data-icon="maximize"></i>
             </button>
           </div>
         </div>
       </footer>
+    </main>
+    <main id="practicePage" hidden aria-label="노래 연습">
+      <div class="practiceBar"><button id="leavePractice">← 재생 화면</button><h1>노래 연습</h1></div>
+      <div id="practiceBody"></div>
     </main>
     <dialog id="panel" aria-labelledby="heading">
       <div class="row dialogTop">

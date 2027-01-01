@@ -81,7 +81,7 @@ class Sessions(unittest.IsolatedAsyncioTestCase):
         )
         control = SimpleNamespace(
             GlobalSystemMediaTransportControlsSessionPlaybackStatus=SimpleNamespace(
-                PLAYING=1
+                PLAYING=1, STOPPED=2, CLOSED=3
             )
         )
         with patch.dict(sys.modules, {"winrt.windows.media.control": control}):

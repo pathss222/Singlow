@@ -40,6 +40,21 @@ def package(build):
     for lib in ("msvcp140.dll", "vcruntime140_threads.dll"):
         shutil.copyfile(build / "winlib" / lib, runtime / lib)
     shutil.copytree(project / "models", runtime / "models")
+    native=runtime/"native-v2"
+    native.mkdir()
+    for file in ("ggml-tiny.bin","loopback.dll"):
+        shutil.copyfile(build/file,native/file)
+    for file in ("Whisper-LICENSE.txt","Whisper-cpp-LICENSE.txt"):
+        shutil.copyfile(project/"windows"/file,native/file)
+    with ZipFile(build/"whisper.whl") as wheel:
+        for item in wheel.namelist():
+            if item.endswith((".pyd",".dll")):
+                (native/Path(item).name).write_bytes(wheel.read(item))
+            if item.endswith(".dist-info/licenses/LICENSE"):
+                (native/"PyWhisper-LICENSE.txt").write_bytes(wheel.read(item))
+    assert len(list(native.glob("*.dll")))==7 and (native/"_pywhispercpp.cp312-win_amd64.pyd").exists()
+    with ZipFile(build/"Singlow-Runtime-v2.zip","w",compression=ZIP_DEFLATED) as z:
+        for file in sorted(native.iterdir()):z.write(file,file.name)
     shutil.copytree(project / "public", runtime / "public")
     for name in (
         "desktop.py",

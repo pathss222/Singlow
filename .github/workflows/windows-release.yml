@@ -7,32 +7,56 @@ on:
 permissions:
   contents: read
 jobs:
+  native:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - shell: cmd
+        run: |
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          cl /nologo /LD /O2 /MT /EHsc windows\loopback.cpp mmdevapi.lib ole32.lib /link /OUT:loopback.dll
+      - uses: actions/upload-artifact@v4
+        with:
+          name: loopback
+          path: loopback.dll
+          retention-days: 1
   build:
+    needs: native
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: loopback
+          path: build
       - name: Prepare Windows runtime
         run: |
           python3 -m venv .tools
           source .tools/bin/activate
           python -m pip install uv==0.13.9 ziglang==0.13.0
-          mkdir build
+          curl -fL --retry 3 'https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-tiny.bin?download=true' -o build/ggml-tiny.bin
+          echo 'be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21  build/ggml-tiny.bin' | sha256sum --check
+          curl -fL --retry 3 https://files.pythonhosted.org/packages/4a/61/50e75e73562cea7de9b0b2d604bfd31c8c7112d807c3e034a83e13019242/pywhispercpp-1.5.3-cp312-cp312-win_amd64.whl -o build/whisper.whl
+          echo 'c37ab203fceaf88507118c87b83f623f5705270e8983f7eec50a4ff9e9fed4aa  build/whisper.whl' | sha256sum --check
           curl --fail --location --retry 3 https://www.python.org/ftp/python/3.12.10/python-3.12.10-embed-amd64.zip -o build/python.zip
           echo '4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3  build/python.zip' | sha256sum --check
           uv pip install --target build/winlib --python-platform x86_64-pc-windows-msvc --python-version 3.12 -r windows/requirements.txt
           (cd windows && python -m ziglang cc -target x86_64-windows-gnu -municode -Wl,--subsystem,windows -Os -s launcher.c launcher.rc -o ../build/Singlow.exe)
           python windows/package.py build
           cd build
-          sha256sum Singlow-Windows-x64.zip Singlow-Update-v1.zip > SHA256SUMS.txt
+          sha256sum Singlow-Windows-x64.zip Singlow-Update-v1.zip Singlow-Runtime-v2.zip > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
           name: portable
           path: |
             build/Singlow-Windows-x64.zip
             build/Singlow-Update-v1.zip
+            build/Singlow-Runtime-v2.zip
             build/SHA256SUMS.txt
           compression-level: 0
           retention-days: 1
@@ -57,5 +81,5 @@ jobs:
           sha256sum --check SHA256SUMS.txt
           version=$(cat windows/VERSION)
           [[ "$version" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          gh release create "$version" --target "$GITHUB_SHA" --draft --title "Singlow $version" --notes-file windows/RELEASE.md Singlow-Windows-x64.zip Singlow-Update-v1.zip SHA256SUMS.txt
+          gh release create "$version" --target "$GITHUB_SHA" --draft --title "Singlow $version" --notes-file windows/RELEASE.md Singlow-Windows-x64.zip Singlow-Update-v1.zip Singlow-Runtime-v2.zip SHA256SUMS.txt
           gh release edit "$version" --draft=false --latest

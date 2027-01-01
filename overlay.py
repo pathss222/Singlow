@@ -20,20 +20,31 @@ if not FONT.exists():
 
 
 @lru_cache(20)
-def _font(size, index):
+def _font(size, index, family=""):
+    if family:
+        from desktop import installed_fonts
+        try:
+            return ImageFont.truetype(installed_fonts()[family],size,layout_engine=ImageFont.Layout.BASIC)
+        except (KeyError,OSError,ValueError):
+            pass
     return ImageFont.truetype(
         str(FONT), size, index=index, layout_engine=ImageFont.Layout.BASIC
     )
 
 
-def _label(text, size, color, index, max_width, outline, weight):
+def _label(text, size, color, index, max_width, outline, weight, family=""):
     # Fit the whole phrase without wrapping the pronunciation onto the next cue.
     border = max(1, round(size * weight / 40)) if weight else 0
-    font = _font(size, index)
+    font = _font(size,index,family)
+    if family:
+        missing=bytes(font.getmask(chr(0x10ffff)))
+        if any(bytes(font.getmask(ch))==missing for ch in set(text) if not ch.isspace()):
+            family=""
+            font=_font(size,index)
     w = font.getlength(text)
     if w > max_width - 4 * border:
         size = max(8, int(size * (max_width - 4 * border) / w))
-        font = _font(size, index)
+        font = _font(size,index,family)
         border = max(1, round(size * weight / 40)) if weight else 0
     left, top, right, bottom = font.getbbox(text, stroke_width=border)
     image = Image.new("RGBA", (max(1, right - left + 4), max(1, bottom - top + 4)))
@@ -105,7 +116,7 @@ class Renderer:
         self._cached = lru_cache(6)(self._render_pair)
 
     def _render_pair(
-        self, text, reading, face, scale, reading_scale, colors, outline, weight, shadow
+        self, text, reading, face, scale, reading_scale, colors, outline, weight, shadow, family="", reverse=False
     ):
         size = max(16, min(round(40 * self.dpi * scale), int(self.height * 0.235)))
         reading_size = max(12, round(32 * self.dpi * reading_scale))
@@ -115,12 +126,13 @@ class Renderer:
             else 0
         )
         width = self.width - 10 - 2 * padding
-        original = _label(text, size, colors[0], face, width, outline, weight)
+        original = _label(text, size, colors[0], face, width, outline, weight, family)
         lines = [original]
         if reading:
             lines.append(
-                _label(reading, reading_size, colors[1], 1, width, outline, weight)
+                _label(reading, reading_size, colors[1], 1, width, outline, weight, family)
             )
+        if reverse:lines.reverse()
         gap = round(size * 0.08)
         result = Image.new(
             "RGBA",
@@ -185,9 +197,15 @@ class Renderer:
             clock = min(clock, limit)
         cues = state["lines"]
         times = state["times"]
-        if clock >= state["duration"] or not cues:
+        if state.get("ended") or clock >= state["duration"] or not cues:
             return None, None
-        t = clock + state["offset"]
+        shift, boundary = 0, float("inf")
+        for at, delta in state.get("sections", ()):
+            if at > clock:
+                boundary = at
+                break
+            shift = delta
+        t = clock + state["offset"] + shift
         i = max(0, bisect.bisect_right(times, t) - 1)
         next_time = times[i + 1] if i + 1 < len(times) else float("inf")
         lead = min(0.5, next_time - times[i])
@@ -198,7 +216,7 @@ class Renderer:
         wait = (
             max(
                 0.001,
-                min(next_time - t - (0 if u == 1 else lead), state["duration"] - clock)
+                min(next_time - t - (0 if u == 1 else lead), state["duration"] - clock, boundary - clock)
                 / rate,
             )
             if state["playing"] and (limit is None or clock < limit)
@@ -234,14 +252,14 @@ class Renderer:
                 colors,
                 state.get("outline", "#242936"),
                 state.get("weight", 2),
-                state.get("shadow", False),
+                state.get("shadow", False), state.get("font",""), state.get("reverseText",False),
             )
             if alternate:
                 # Blend cached glyphs so changing color never rebuilds fonts per frame.
                 other, _ = self._cached(
                     cue["text"], cue["reading"], state["face"], state["scale"],
                     state.get("readingScale", state["scale"]), tuple(alternate["colors"]),
-                    alternate["outline"], state.get("weight", 2), state.get("shadow", False),
+                    alternate["outline"], state.get("weight", 2), state.get("shadow", False), state.get("font",""), state.get("reverseText",False),
                 )
                 pair = Image.blend(pair, other, contrast)
             y = mid + step * (-0.82 * p, 1 - p, 1 + 0.32 * (1 - p))[n]
@@ -257,7 +275,7 @@ class Renderer:
                 pair = pair.copy()
                 pair.putalpha(pair.getchannel("A").point(lambda a: a * alpha))
             img.alpha_composite(
-                pair, ((self.width - pair.width) // 2, round(y - pair.height / 2))
+                pair, (round((self.width - pair.width)*state.get("posX",.5)), round(y - pair.height / 2))
             )
         return img, wait
 
@@ -301,7 +319,8 @@ class Captions:
             from layered import LayeredWindow, target_display
 
             with ExitStack() as windows:
-                check_at = 0
+                check_at = hidden_check = 0
+                hidden=False
                 selected = signature = window = None
                 state = None
                 while not self._stop.is_set():
@@ -332,6 +351,21 @@ class Captions:
                                 bright = None
                                 fade = ContrastFade()
                                 changed = True
+                    if changed:
+                        area=window.display[1].work
+                        window.xy.x=area.left+round((area.right-area.left-window.width)*state.get("posX",.5))
+                        window.xy.y=area.top+round((area.bottom-area.top-window.height-9*window.dpi)*state.get("posY",1))
+                    if changed or now>=hidden_check:
+                        from desktop import foreground_fullscreen
+                        hide=bool(state.get("hideFull") and foreground_fullscreen())
+                        hidden_check=now+.45
+                        changed |= hidden!=hide
+                        hidden=hide
+                    if hidden:
+                        if window.visible:window.show(None)
+                        self._ready.set()
+                        self._update.wait(.08)
+                        continue
                     if not state.get("contrast"):
                         bright = None
                         sample_at = 0
@@ -349,7 +383,7 @@ class Captions:
                         sample_at = now + 0.4
                         now = time.monotonic()
                     if changed or now >= due:
-                        amount = fade.value(bright, now)
+                        amount = fade.value(bright, now) if state.get("fade",True) else float(bool(bright))
                         img, delay = renderer.render(state, now, amount if bright is not None else None)
                         if bright is not None and amount != float(bright) and img is not None:
                             delay = min(1 / 30, delay) if delay is not None else 1 / 30

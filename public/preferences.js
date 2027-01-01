@@ -7,6 +7,9 @@ const palettes = {
   lilac: ['#ece8ef', '#cec4dc'],
 }
 const defaults = {
+  tray:true, startup:false, shortcuts:true, outsideKeys:false, skipAds:true, mixMode:true,
+  hideFull:false, reverseText:false, fade:true, posX:.5, posY:.98, font:'', targetApp:'',
+  keys:{overlay:'Ctrl+Alt+S',minus:'Ctrl+Alt+Left',plus:'Ctrl+Alt+Right',resync:'Ctrl+Alt+R',play:'Ctrl+Alt+Space'},
   display: 'primary',
   original: palettes.mist[0],
   reading: palettes.mist[1],
@@ -25,6 +28,7 @@ const defaults = {
   coverLookup: true,
   wikiLookup: true,
   vocalSync: true,
+  phraseSync: false,
   motion: 250,
 }
 export const prefs = { ...defaults }
@@ -38,7 +42,7 @@ export const preferencesReady = new Promise((resolve) => {
   ready = resolve
 })
 
-function serialize() {
+export function serialize() {
   const snapshot = { ...prefs }
   writes = writes
     .then(async () => {
@@ -68,7 +72,13 @@ export async function loadPreferences() {
       : JSON.parse(localStorage.getItem(key))
     for (const [k, value] of Object.entries(defaults)) {
       if (typeof data?.[k] !== typeof value) continue
-      if (k === 'searchGenre') {
+      if (k === 'keys' && data[k]) {
+        prefs.keys = {...defaults.keys,...data[k]}
+        continue
+      } else if (k === 'targetApp' || k === 'font') {
+        prefs[k]=data[k]
+        continue
+      } else if (k === 'searchGenre') {
         if (!genres.includes(data[k])) continue
       } else if (k === 'display') {
         if (!/^(primary|DISPLAY\d+)$/.test(data[k])) continue
@@ -86,6 +96,9 @@ export async function loadPreferences() {
 
 function apply() {
   const style = document.documentElement.style
+  style.setProperty('--custom-font',prefs.font ? JSON.stringify(prefs.font)+', Pretendard' : 'Pretendard')
+  document.body.classList.toggle('reverseText',prefs.reverseText)
+  document.body.classList.toggle('softFade',prefs.fade)
   for (const [name, value] of Object.entries({
     ink: prefs.original,
     phonetic: prefs.reading,
@@ -154,10 +167,11 @@ export const styleControls = `
         ? `<label class="field">자막 모니터<select id="captionDisplay"><option value="primary">Windows 주 모니터</option></select></label>
     <label class="field switch-field"><span>앱 시작 시 연속 인식<small>다음 실행부터 재생 중인 곡을 자동으로 찾아요.</small></span><input id="autoListen" type="checkbox"></label>
     <label class="field switch-field"><span>재생 앱 연동 · 실험 기능<small>재생 바, 가사 줄 이동과 재생·일시정지를 지원하는 앱에 함께 적용해요.</small></span><input id="linkPlayback" type="checkbox"></label>
-    <label class="field switch-field"><span>커버곡 자동 검색<small>소리 인식과 함께 Windows 재생 제목·아티스트에서 추린 검색어를 LRCLIB에 보내요.</small></span><input id="coverLookup" type="checkbox"></label>
+    <label class="field switch-field"><span>커버곡 자동 검색<small>재생 제목·가수로 LRCLIB에서 찾아요. 창을 숨기면 다른 검색어도 시도하고 일치하는 첫 결과를 적용해요.</small></span><input id="coverLookup" type="checkbox"></label>
     <label class="field switch-field"><span>추가 가사 검색<small>기본 검색에서 가사를 찾지 못하면 나무위키에서 곡명과 가수 이름으로 검색해요.</small></span><input id="wikiLookup" type="checkbox"></label>
     <label class="field switch-field"><span>자동 업데이트<small>앱을 켤 때 GitHub에서 새 버전을 확인하고 다음 실행 때 적용해요.</small><small id="updateStatus"></small></span><input id="autoUpdate" type="checkbox"></label>
     <label class="field switch-field"><span>자동 싱크 · 베타<small>커버곡의 보컬을 감지해 첫 가사와 간주 뒤의 시작 시점을 맞춰요.</small></span><input id="vocalSync" type="checkbox"></label>
+    <label class="field switch-field"><span>발음 기반 실시간 싱크 · 베타<small>PC에서 재생 소리를 6초씩 분석해 가사와 대조해요. CPU 사용량이 늘 수 있어요.</small></span><input id="phraseSync" type="checkbox"></label>
     <label class="field switch-field"><span>배경에 맞춰 투명 자막 색 조절<small>기기에서만 밝기를 확인해요. 끄면 지정한 색을 유지해요.</small></span><input id="contrast" type="checkbox"></label>`
         : ''
     }</div>
@@ -165,7 +179,7 @@ export const styleControls = `
   </div>`
 export const shadeControl = slider('shade')
 
-const switches = ['shadow', 'autoListen', 'linkPlayback', 'autoUpdate', 'contrast', 'coverLookup', 'wikiLookup', 'vocalSync']
+const switches = ['shadow', 'autoListen', 'linkPlayback', 'autoUpdate', 'contrast', 'coverLookup', 'wikiLookup', 'vocalSync', 'phraseSync','tray','startup','shortcuts','outsideKeys','skipAds','mixMode','hideFull','reverseText','fade']
 function syncForm() {
   if ($('captionDisplay')) $('captionDisplay').value = prefs.display
   for (const id of Object.keys(fields)) {
@@ -187,9 +201,9 @@ function syncForm() {
 
 export function bindPreferences(close) {
   function update(save = true) {
+    if (save) serialize()
     apply()
     syncForm()
-    if (save) serialize()
   }
   syncForm()
   const display = $('captionDisplay')
@@ -199,7 +213,7 @@ export function bindPreferences(close) {
       if (!info.isConnected || !window.pywebview?.api?.update_status) return
       const {version, status} = await window.pywebview.api.update_status()
       info.textContent = [version, status].filter(Boolean).join(' · ')
-      if (status === '업데이트 확인 중') setTimeout(refresh, 1500)
+      if (status === '업데이트 확인 중' || status.includes('받는 중')) setTimeout(refresh, 1500)
     }
     refresh()
     display.onchange = () => {
@@ -264,13 +278,18 @@ export function bindPreferences(close) {
   }
   for (const k of switches) {
     if ($(k))
-      $(k).onchange = (e) => {
+      $(k).onchange = async (e) => {
+        if(k==='startup'){
+          try{await window.pywebview.api.set_startup(e.target.checked)}
+          catch{e.target.checked=prefs.startup;$('saveState').textContent='자동 실행 변경 실패';return}
+        }
         prefs[k] = e.target.checked
         update()
       }
   }
   $('resetStyle').onclick = () => {
     Object.assign(prefs, defaults, {
+      ...Object.fromEntries(['tray','startup','shortcuts','outsideKeys','keys','skipAds','mixMode','targetApp'].map(k=>[k,prefs[k]])),
       autoListen: prefs.autoListen,
       linkPlayback: prefs.linkPlayback,
       autoUpdate: prefs.autoUpdate,
@@ -278,8 +297,170 @@ export function bindPreferences(close) {
       coverLookup: prefs.coverLookup,
       wikiLookup: prefs.wikiLookup,
       vocalSync: prefs.vocalSync,
+      phraseSync: prefs.phraseSync,
     })
     update()
+    if($('font')) $('font').value=prefs.font
+    if($('anchorDot')) moveDot()
   }
   $('done').onclick = close
+  if(desktop) bindTabs(update)
+}
+export function settingTabs(){
+  const root=$('styleControls')
+  const titles=['기본','오디오','자막','그래픽','단축키']
+  const toggle=(id,name,hint='')=>'<label class="field switch-field"><span>'+name+'<small>'+hint+'</small></span><input type="checkbox" id="'+id+'"></label>'
+  const pages=titles.map((title,i)=>{
+    const p=document.createElement('div')
+    p.className='settingPage'
+    p.hidden=i!==0
+    return p
+  })
+  const nav=document.createElement('nav')
+  nav.id='prefTabs'
+  titles.forEach((title,i)=>{
+    const b=document.createElement('button')
+    b.textContent=title
+    b.setAttribute('aria-pressed',!i)
+    b.onclick=()=>{
+      pages.forEach((p,k)=>{p.hidden=i!==k;nav.children[k].setAttribute('aria-pressed',k===i)})
+      $('panel').scrollTop=0
+    }
+    nav.append(b)
+  })
+  const [general,audio,subs,look,keys]=pages
+  const move=(p,...ids)=>ids.forEach(id=>p.append($(id).closest('label')||$(id)))
+  move(general,'autoListen','coverLookup','wikiLookup','autoUpdate')
+  general.insertAdjacentHTML('beforeend',toggle('tray','닫으면 트레이에서 계속 실행','작업 표시줄의 Singlow 아이콘을 더블클릭해 다시 열어요.')+
+    toggle('startup','Windows 시작 시 실행')+
+    '<div class="shelfTabs"><button id="backup">백업</button><button id="restore">복원</button><button id="clearCache">캐시 정리</button></div><small id="disk"></small><button class="soft" id="changes">버전과 변경 내역</button><p hidden id="releaseInfo">1.4 · 노래 연습, 펜 메모, 내 녹음, 앱별 인식과 단축키 추가</p>')
+  audio.innerHTML='<label class="field">인식할 앱<select id="targetApp"><option value="">PC 전체 소리</option></select></label><small id="appHelp">실행 중인 앱을 선택하세요. 브라우저는 여러 탭 소리가 함께 포함돼요.</small>'
+  move(audio,'linkPlayback','vocalSync','phraseSync')
+  audio.insertAdjacentHTML('beforeend',toggle('skipAds','광고 중 자막 잠시 숨기기','제목에 광고로 표시된 항목을 감지해요.')+
+    toggle('mixMode','노래 모음에서 곡 변경 확인','긴 영상에서는 재생 소리를 주기적으로 다시 인식해요.'))
+  audio.append($('audioSetup'))
+  move(subs,'captionDisplay','size','readingSize','lang')
+  subs.insertAdjacentHTML('beforeend',toggle('reverseText','한글 발음을 위에 표시')+toggle('hideFull','다른 앱이 전체 화면일 때 자막 숨기기')+
+    '<div id="positionBox"><button id="anchorDot" title="끌어서 위치 조절">자막 위치</button></div><small>위 화면에서 자막을 드래그해 위치를 맞춰요.</small><details><summary>개인 발음 사전</summary><div class="row"><input class="text" id="word" placeholder="단어"><input class="text" id="sound" placeholder="한글 발음"><button id="addWord" class="soft">저장</button></div><div id="words"></div></details>')
+  look.append(root.querySelector('.tone-preview'))
+  look.insertAdjacentHTML('beforeend','<label class="field">글꼴<select id="font"><option value="">기본 글꼴</option></select></label>')
+  move(look,'tone')
+  look.append(root.querySelector('.color-fields'))
+  move(look,'weight','strength','shadow','contrast','motion','shade')
+  look.insertAdjacentHTML('beforeend',toggle('fade','자막 부드럽게 표시')+'<div class="row"><input class="text" id="preset" placeholder="디자인 이름" maxlength="30"><button class="soft" id="addStyle">저장</button></div><div id="styles"></div>')
+  keys.innerHTML=toggle('shortcuts','단축키 사용','앱 안에서 스페이스는 재생·정지, 방향키는 이전·다음 가사예요.')+
+    toggle('outsideKeys','다른 창에서도 단축키 사용','아래 버튼을 누른 다음 Ctrl, Alt, Shift 중 하나와 원하는 키를 함께 눌러 주세요.')+
+    '<div id="combinations"></div><small id="keyStatus"></small>'
+  const actions=root.querySelector('.pref-actions')
+  $('resetStyle').textContent='디자인 초기화'
+  root.replaceChildren(nav,...pages,actions)
+  subs.append($('tips'))
+  $('extras').remove()
+}
+
+function moveDot(){
+  $('anchorDot').style.left=(prefs.posX*100)+'%'
+  $('anchorDot').style.top=(prefs.posY*100)+'%'
+}
+export function combo(e){
+  const k=e.code.replace(/^Key|^Digit|^Arrow/,'')
+  if(!/^(?:[A-Z0-9]|Left|Right|Up|Down|Space|F[1-9]|F1[0-2])$/.test(k)||e.metaKey)return ''
+  return [e.ctrlKey&&'Ctrl',e.altKey&&'Alt',e.shiftKey&&'Shift',k].filter(Boolean).join('+')
+}
+function bindTabs(update){
+  const api=window.pywebview.api
+  const msg=s=>{if($('saveState'))$('saveState').textContent=s}
+  const displayKeys=()=>{
+    $('combinations').replaceChildren()
+    for(const [id,label] of Object.entries({overlay:'자막 보이기·숨기기',minus:'자막 늦게',plus:'자막 빠르게',resync:'싱크 다시 맞추기',play:'재생·일시정지'})){
+      const line=document.createElement('div'),b=document.createElement('button')
+      line.className='field';line.textContent=label;b.className='soft'
+      b.textContent=prefs.keys[id]
+      b.onclick=()=>{b.textContent='키를 눌러 주세요'}
+      b.onblur=()=>b.textContent=prefs.keys[id]
+      b.onkeydown=e=>{
+        if(['Tab','Escape'].includes(e.key))return
+        e.preventDefault()
+        const key=combo(e)
+        if(!key.includes('+'))return
+        if(Object.keys(prefs.keys).some(k=>k!==id&&prefs.keys[k]===key))return msg('이미 사용 중인 키예요.')
+        prefs.keys={...prefs.keys,[id]:key};update();displayKeys()
+      }
+      line.append(b);$('combinations').append(line)
+    }
+  }
+  displayKeys()
+  const dot=$('anchorDot')
+  moveDot()
+  dot.onpointerdown=e=>dot.setPointerCapture(e.pointerId)
+  dot.onpointermove=e=>{
+    if(!dot.hasPointerCapture(e.pointerId))return
+    const box=$('positionBox').getBoundingClientRect()
+    prefs.posX=Math.min(1,Math.max(0,(e.clientX-box.left)/box.width))
+    prefs.posY=Math.min(1,Math.max(0,(e.clientY-box.top)/box.height))
+    moveDot();update(false)
+  }
+  dot.onlostpointercapture=()=>update()
+  for(const [id,fn] of [['targetApp','app_names'],['font','font_names']]){
+    const control=$(id)
+    api[fn]?.().then(rows=>{
+      if(!control.isConnected)return
+      for(const val of rows)control.add(new Option(val,val))
+      if(prefs[id]&&!rows.includes(prefs[id]))control.add(new Option(prefs[id]+' (연결 끊김)',prefs[id]))
+      control.value=prefs[id]
+    })
+    control.onchange=()=>{prefs[id]=control.value;update()}
+  }
+  $('changes').onclick=()=>$('releaseInfo').hidden=!$('releaseInfo').hidden
+  const disk=$('disk')
+  api.storage_info?.().then(s=>disk.textContent=s)
+  for(const id of ['backup','restore','clearCache']){
+    $(id).onclick=async e=>{
+      if(id==='restore'&&!e.target.dataset.yes){
+        e.target.dataset.yes='1';disk.textContent='복원을 다시 누르고 파일을 선택하면 기존 설정과 보관함을 교체해요. 녹음은 백업에 포함되지 않아요.';return
+      }
+      try{
+        disk.textContent=await api.storage_action(id)
+        if(id==='restore'&&disk.textContent.includes('완료'))location.reload()
+      }catch{disk.textContent='파일을 확인하고 다시 시도해 주세요.'}
+    }
+  }
+  async function collection(name,node,add){
+    const list=$(node),button=$(add)
+    if(!api.custom_data)return
+    const data=new Map(Object.entries(await api.custom_data(name)))
+    const words=name==='dictionary'
+    const render=()=>{
+      list.replaceChildren()
+      for(const [k,v] of data){
+        const row=document.createElement('div'),b=document.createElement('button'),remove=document.createElement('button')
+        row.className='field';b.textContent=words?k+' → '+v:k+' 적용'
+        b.onclick=()=>{
+          if(words){$('word').value=k;$('sound').value=v}
+          else{for(const field of design)if(typeof v[field]===typeof defaults[field])prefs[field]=v[field]
+            $('font').value=prefs.font;update();moveDot()}
+        }
+        remove.textContent='삭제';remove.onclick=()=>{data.delete(k);save()}
+        row.append(b,remove);list.append(row)
+      }
+    }
+    const design=['original','reading','outline','weight','shadow','scale','readingScale','opacity','motion','contrast','fade','reverseText','font','posX','posY']
+    const save=async()=>{
+      await api.custom_data(name,Object.fromEntries(data))
+      if(words)window.dispatchEvent(new Event('dictionaryChanged'))
+      render();msg('저장됨')
+    }
+    button.onclick=()=>{
+      const input=words?$('word'):$('preset')
+      const k=input.value.trim()
+      if(!k||k.length>60)return msg('이름을 확인해 주세요.')
+      const value=words?$('sound').value.trim():Object.fromEntries(design.map(k=>[k,prefs[k]]))
+      if(words&&!/^[가-힣ㄱ-ㅎㅏ-ㅣ ]{1,80}$/.test(value))return msg('한글 발음을 입력해 주세요.')
+      data.set(k,value);input.value='';if(words)$('sound').value=''
+      save()
+    }
+    render()
+  }
+  collection('dictionary','words','addWord')
+  collection('styles','styles','addStyle')
 }

@@ -1371,3 +1371,41 @@ footer :disabled {
   font-size: 14px;
   line-height: 1.6;
 }
+#stage.ended .line { visibility: hidden; }
+#stage.ended::after {
+  content: '재생이 끝났어요';
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  font-size: clamp(20px, 3vw, 38px);
+  color: #b8c6d9;
+}
+#library { gap: 6px; min-height: 36px; }
+#library svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
+#favorite, .shelfRow > button:nth-child(2) { font-size: 26px; color: #dbc5fd; min-width: 32px; }
+.shelfTabs, #lyricTools { display: flex; gap: 10px; }
+.shelfTabs > button, #lyricTools button, #lineForm button, #returnList {
+  flex: 1; border: 1px solid #ffffff28; border-radius: 13px; padding: 10px 12px;
+  min-height: 42px; white-space: normal; font-size: 14px;
+}
+.shelfTabs [aria-pressed=true], #lyricTools button:hover, #all.editing button:hover {
+  background: #c5d6ff23; color: #f2edff;
+}
+.shelfRow { display: grid; grid-template-columns: minmax(0,1fr) 36px 38px; gap: 7px; }
+.shelfRow > button:last-child { color: #c2bfd0; font-size: 13px; }
+.shelfRow .song small:empty { display: none; }
+#lineForm textarea { display: block; width: 100%; min-height: 80px; height: 88px; margin-top: 8px; resize: vertical; }
+#points { margin: 12px 0; }
+#lyricTools { position: sticky; top: 54px; background: #202633; padding: 6px 0 10px; z-index: 2; }
+#panel:has(#all) { scroll-padding-top: 122px; padding-top: 0; }
+#panel:has(#all) .dialogTop {
+  position: sticky; top: 0; z-index: 3; background: #202633;
+  height: 55px; padding: 10px 0 0; margin: 0;
+}
+@media(max-width:1100px) { #library span { display:none } .desktop .actions { gap: 13px } }
+@media(max-width:760px) { .desktop .actions { gap: 7px } .track { gap: 6px } }
+@media(max-width:620px) {
+  .desktop header { height:auto; padding: 8px 0; grid-template-columns: auto 1fr; }
+  .desktop .actions { grid-column: 1/-1; justify-self: stretch; justify-content: space-between; }
+}

@@ -66,13 +66,14 @@ async def _session_data(session, follow):
         result.update(
             source=session.source_app_user_model_id,
             playing=playing,
+            stopped=info.playback_status in (Status.STOPPED, Status.CLOSED),
             rate=rate if 0.25 <= rate <= 4 else 1.0,
             updated=timeline.last_updated_time if timeline else None,
         )
     return result
 
 
-async def _read(manager, follow=False, cover_title=None):
+async def _read(manager, follow=False, cover_title=None, target=""):
     # Windows can keep a paused player as the current session while a browser
     # is playing. Follow the same title even if media key focus moves away.
     current = manager.get_current_session()
@@ -80,6 +81,11 @@ async def _read(manager, follow=False, cover_title=None):
     async def read(session):
         if not session:
             return None
+        if target:
+            name = target.lower().removesuffix(".exe")
+            name = {"msedge":"edge","firefox":"firefox","chrome":"chrome"}.get(name,name)
+            if name not in session.source_app_user_model_id.lower():
+                return None
         try:
             data = await _session_data(session, follow)
         except (OSError, RuntimeError, ValueError):
@@ -114,13 +120,13 @@ def _run(task, *args):
         return None
 
 
-async def _lookup():
+async def _lookup(target=""):
     async with asyncio.timeout(2.5):
-        return await _read(await _manager())
+        return await _read(await _manager(),target=target)
 
 
-def current_media():
-    return _run(_lookup)
+def current_media(target=""):
+    return _run(_lookup,target)
 
 
 async def _control(identity, action, seconds, valid):
@@ -220,7 +226,8 @@ class PlaybackTracker:
                 position = None
             else:
                 self.stale = None
-            if previous["playing"] == playing and previous["rate"] == rate:
+            if (previous["playing"] == playing and previous["rate"] == rate
+                    and previous.get("stopped") == media.get("stopped")):
                 if position is None:
                     return None
                 if old is not None:
@@ -241,16 +248,19 @@ class PlaybackTracker:
 
         self.lost = False
         self.last = (dict(media, position=position), now)
-        return dict(playing=playing, position=position, rate=rate, lost=False)
+        result = dict(playing=playing, position=position, rate=rate, lost=False)
+        if media.get("stopped"):
+            result["stopped"] = True
+        return result
 
 
-async def _follow(stop, cover_title, emit):
+async def _follow(stop, cover_title, emit, target=""):
     manager = await asyncio.wait_for(_manager(), 2.5)
     tracker = PlaybackTracker(cover_title)
     while not stop.is_set():
         try:
             media = await asyncio.wait_for(
-                _read(manager, follow=True, cover_title=cover_title), 1.2
+                _read(manager, follow=True, cover_title=cover_title,target=target), 1.2
             )
         except (TimeoutError, OSError, RuntimeError, ValueError):
             media = None
@@ -260,11 +270,11 @@ async def _follow(stop, cover_title, emit):
         await asyncio.sleep(0.24 if tracker.identity else 1)
 
 
-def follow(stop, cover_title, emit):
+def follow(stop, cover_title, emit, target=""):
     # A WebView timer can be throttled when the main window is minimized.
     threading.Thread(
         target=_run,
-        args=(_follow, stop, cover_title, emit),
+        args=(_follow, stop, cover_title, emit, target),
         name="Singlow media controls",
         daemon=True,
     ).start()

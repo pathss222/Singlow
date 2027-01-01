@@ -88,7 +88,8 @@ class PlaybackTests(unittest.TestCase):
             patch("media_session.follow") as follow,
         ):
             bridge.watch_playback(1, True, "Sample")
-            stop, title, emit = follow.call_args.args
+            stop, title, emit, target = follow.call_args.args
+            self.assertIsInstance(target,str)
             emit(dict(playing=False, position=8.12, rate=1, lost=False), ("Player", "Sample"))
             self.assertEqual(title, "Sample")
             event = json.loads(sent[0].split("?.(")[1][:-1])
