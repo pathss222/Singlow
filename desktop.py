@@ -440,6 +440,53 @@ class WindowsTools:
 
 component_status=""
 component_progress=None
+# Exact binaries from Singlow-Runtime-v2 (1.4.0 and 1.4.1).
+_LEGACY_SPEECH = {
+    "_pywhispercpp.cp312-win_amd64.pyd": "1d60bf26376eec08b94ee125762db56d01b3cf46f056bbbd0fbd7ba5d8d763d9",
+    "ggml-86841a2b59af4517511626a6a3a91722.dll": "e3e9c6a0d2b383236c2d771c6e51d22afe3320f1793c4699defde8a291b417b9",
+    "ggml-base-e10cb1279ce436b56e39a6dea3e127fd.dll": "f70d3a46d3efb50dacea752056808bd665f070d8048e68f2863d3597dd761e58",
+    "ggml-cpu-ed6faae425aaa41cefc026d2a18bc9c3.dll": "57a0fbe413d4fb9f5c90b9e0be4258d58cb3f18069fe88a88f4ed3a095c11dd1",
+    "ggml-tiny.bin": "be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21",
+    "msvcp140-a4c2229bdc2a2a630acdc095b4d86008.dll": "a4c2229bdc2a2a630acdc095b4d86008e5c3e3bc7773174354f3da4f5beb9cde",
+    "vcomp140-f96f3a14d88d8846f31f3ab38a490304.dll": "f96f3a14d88d8846f31f3ab38a490304ce7d6e4f70fae4304c63e59c7aea2d30",
+    "whisper-8b931a70b910b17cb56186ee55306895.dll": "ee44694c83baa6bc4c10d79c508304f6b0b6237a04d51d7d799a931dde49fe44",
+}
+
+
+def _cleanup_legacy_speech(base):
+    """Retry locked files on later launches. Never follow directory junctions."""
+    import stat
+
+    def linked(info):
+        return stat.S_ISLNK(info.st_mode) or bool(
+            getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
+        )
+
+    for name, digest in _LEGACY_SPEECH.items():
+        bundled = "models" if name == "ggml-tiny.bin" else "Lib/site-packages"
+        for folder in ("native-v2", bundled):
+            try:
+                directory = base
+                for part in Path(folder).parts:
+                    directory = directory / part
+                    if linked(directory.lstat()):
+                        break
+                else:
+                    path = directory / name
+                    info = path.lstat()
+                    if linked(info) or not stat.S_ISREG(info.st_mode):
+                        continue
+                    with path.open("rb") as stream:
+                        if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                            continue
+                    current = path.lstat()
+                    if (not linked(current) and os.path.samestat(info, current)
+                            and current.st_mtime_ns == info.st_mtime_ns):
+                        path.unlink()
+            except OSError:
+                continue
+
+
 def install_components():
     import updater, zipfile, httpx
     global component_status, component_progress
@@ -1178,6 +1225,7 @@ def _run_window(event,stop):
     def begin_updates():
         if not update_once.acquire(blocking=False):
             return
+        threading.Thread(target=_cleanup_legacy_speech, args=(updater.BASE,), daemon=True).start()
         updater.start(enabled)
         if enabled and updater.current:
             threading.Thread(target=install_components,daemon=True).start()
