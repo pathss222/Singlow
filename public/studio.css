@@ -77,3 +77,146 @@
 .mini #app #mini {display:block}
 .mini #app #play {width:44px;height:44px}
 .mini #app .timeline {margin:4px 0}
+
+/* Motion follows actions and playback. Keep lyric layout and the drawing surface stable. */
+@media (prefers-reduced-motion: no-preference) {
+  #app > header, .practiceBar { animation:sg-enter .38s ease-out }
+  .empty-state { animation:sg-enter .55s .08s backwards }
+  #reload:hover path, body[data-landscape] .cover.sounding path {
+    transform-origin:center; animation:sg-wave .68s ease-in-out infinite alternate;
+  }
+  :is(#reload:hover,.cover.sounding) path:nth-child(2){animation-delay:-.42s}
+  :is(#reload:hover,.cover.sounding) path:nth-child(3){animation-delay:-.83s}
+  :is(#reload:hover,.cover.sounding) path:nth-child(4){animation-delay:-.22s}
+  :is(#reload:hover,.cover.sounding) path:nth-child(5){animation-delay:-.6s}
+  .cover {transition:background-color .4s,border-color .4s,color .4s}
+  body[data-landscape] .cover.sounding {background-color:#9ff3d913;color:#b9f4e4;border-color:#aeead83b}
+  #settings svg, #search svg, #coverSearch svg, #library svg {
+    transition:transform .38s cubic-bezier(.2,.8,.25,1.3);
+  }
+  #settings:hover svg {transform:rotate(55deg)}
+  #search:hover svg {transform:scale(1.14)}
+  #coverSearch:hover svg, #library:hover svg {transform:translateY(-2px) rotate(-10deg)}
+  #play.playing {animation:sg-ring .68s ease-out}
+  #play:hover:not(:disabled) {box-shadow:0 0 24px #aae6ff38}
+  #resync[aria-busy=true] svg {animation:sync-search .9s linear infinite}
+  #favorite[aria-pressed=true] {animation:sg-star .48s ease-out}
+  #panel[open] {animation:sg-open .27s cubic-bezier(.16,.85,.3,1)}
+  #panel[open]::backdrop {animation:sg-veil .22s ease-out}
+  #query[aria-busy=true] .primary {
+    background:linear-gradient(105deg,#c4cede,#aeebda 34%,#f9ffff 48%,#c1bcf0 60%,#c4cede);
+    background-size:240% 100%;animation:flight-stream 1.4s linear infinite;
+  }
+  #results > .song:nth-child(-n+10), .shelfRow:nth-child(-n+6) {
+    animation:sg-enter .26s ease-out backwards;
+  }
+  :is(#results > .song,.shelfRow):nth-child(2) {animation-delay:30ms}
+  :is(#results > .song,.shelfRow):nth-child(3) {animation-delay:60ms}
+  :is(#results > .song,.shelfRow):nth-child(4) {animation-delay:90ms}
+  :is(#results > .song,.shelfRow):nth-child(n+5) {animation-delay:120ms}
+  #prefTabs {position:relative;isolation:isolate}
+  #prefTabs::before {
+    content:"";position:absolute;z-index:-1;top:4px;bottom:4px;left:4px;
+    width:calc((100% - 24px)/5);border-radius:10px;
+    background:linear-gradient(110deg,#344f55,#3b425e);
+    box-shadow:inset 0 0 0 1px #cbecff18;
+    transition:transform .32s cubic-bezier(.22,.8,.22,1);
+  }
+  #prefTabs:has(:nth-child(2)[aria-pressed=true])::before {transform:translateX(calc(100% + 4px))}
+  #prefTabs:has(:nth-child(3)[aria-pressed=true])::before {transform:translateX(calc(200% + 8px))}
+  #prefTabs:has(:nth-child(4)[aria-pressed=true])::before {transform:translateX(calc(300% + 12px))}
+  #prefTabs:has(:nth-child(5)[aria-pressed=true])::before {transform:translateX(calc(400% + 16px))}
+  #prefTabs button {min-width:0}
+  #prefTabs button[aria-pressed=true] {background:transparent}
+  .settingPage:not([hidden]), .studioHead, #tools, #takes {animation:sg-enter .24s ease-out}
+  input[type=checkbox] {transition:background-color .24s,box-shadow .24s}
+  input[type=checkbox]:checked {box-shadow:inset 0 0 8px #bafbed40}
+  #studio #rec.recording {animation:sg-record 1.5s ease-in-out infinite}
+  #notice:not(:empty) {animation:sg-enter .25s ease-out}
+}
+@keyframes sg-enter {from {opacity:0;translate:0 7px}}
+@keyframes sg-veil {from {opacity:0}}
+@keyframes sg-open {from {opacity:0;translate:0 10px;scale:.98}}
+@keyframes sg-wave {from {transform:scaleY(.38);stroke:#b6aff1} to {transform:scaleY(1);stroke:#b9f4e4}}
+@keyframes sg-halo {from {opacity:.45;translate:-4% 0} to {opacity:1;translate:4% 0}}
+@keyframes sg-star {0% {scale:.7;rotate:-25deg} 55% {scale:1.24;rotate:8deg} 100% {scale:1;rotate:0deg}}
+@keyframes sg-ring {from {box-shadow:0 0 0 0 #aeebda80} to {box-shadow:0 0 0 15px #aeebda00}}
+@keyframes sg-record {50% {box-shadow:0 0 0 5px #ff718526}}
+
+#windowTools:not([hidden]) {position:fixed;top:6px;right:3px;display:flex;z-index:800;color:#bdc7da}
+#windowTools button {width:37px;height:25px;padding:0}
+#windowTools svg {width:13px;height:13px;stroke-width:1.35}
+#windowTools button:hover {color:white;background:#ffffff1f}
+#windowTools button:last-child:hover {background:#bd384a}
+.borderless:not(.mini) #app > header {padding-top:18px;min-height:83px}
+.borderless .practiceBar {padding-top:28px}
+.borderless.mini #app {padding-top:25px}
+.mini #windowTools [data-action=maximize], :fullscreen #windowTools:not([hidden]) {display:none}
+.resize-edge {position:fixed;z-index:810}
+.resize-edge.n,.resize-edge.s {height:4px;left:0;right:0}
+.resize-edge.w,.resize-edge.e {width:4px;top:0;bottom:0}
+.resize-edge:is(.nw,.ne,.sw,.se) {width:8px;height:8px}
+.resize-edge:is(.nw,.ne,.n) {top:0}
+.resize-edge:is(.sw,.se,.s) {bottom:0}
+.resize-edge:is(.nw,.sw,.w) {left:0}
+.resize-edge:is(.ne,.se,.e) {right:0}
+.window-max .resize-edge,:fullscreen .resize-edge {display:none}
+
+.landscape {display:none}
+body[data-landscape] .landscape {
+  display:block;position:absolute;inset:0;width:100%;height:100%;z-index:-2;pointer-events:none;
+}
+body[data-landscape] {
+  --scene-text:#372448;--scene-muted:#704460;--scene-panel:#fff6f474;--scene-face:#fffafa;
+  --scene-title:var(--scene-text);
+}
+body[data-landscape=day] {--scene-text:#142d5e;--scene-muted:#29507a;--scene-panel:#edfaff77}
+body[data-landscape=night] {--scene-text:#fffaff;--scene-muted:#e4d7ff;--scene-panel:#efe2ff21;--scene-face:#272046}
+body[data-landscape=dawn] {--scene-title:#fffaff;--scene-face:#33295f;--scene-panel:#ffffff26}
+body[data-landscape] #app::after {
+ content:"";position:absolute;inset:0;pointer-events:none;z-index:-1;
+ background:rgba(10,5,31,clamp(0,calc(var(--dim) - .16),.64));
+}
+body[data-landscape] #app {color:var(--scene-text)}
+body[data-landscape] #app :is(header,.track),body[data-landscape]:has(#app:not([hidden])) #windowTools {
+ color:var(--scene-title);--accent:var(--scene-title);
+}
+body[data-landscape] #app header {border-color:color-mix(in srgb,var(--scene-title) 15%,transparent)}
+body[data-landscape] #stage.ended::after {color:var(--scene-muted)}
+body[data-landscape] #app :is(.logo svg,.size-buttons button,#favorite,#wrongSong,.meta .row,#resumeVerse) {color:var(--scene-title)}
+body[data-landscape] #app :is(#kind,.cover,#search,#coverSearch,#practice,.size-buttons,#resumeVerse) {
+ color:var(--scene-title);background-color:var(--scene-panel);border-color:#ffffff50;
+}
+body[data-landscape] #app :is(#listen,#reading:checked) {color:var(--scene-face);background:var(--scene-title)}
+body[data-landscape] #reading:checked::before {background:var(--scene-face)}
+body[data-landscape] #stage :is(.original,.empty-state strong) {color:var(--scene-text)}
+body[data-landscape] #stage :is(.hangul,.empty-state p) {color:var(--scene-muted)}
+body[data-landscape] #stage .line > * {-webkit-text-stroke:0;filter:none}
+body[data-landscape] #app footer {color:white;--accent:#fff;text-shadow:0 1px 6px #1e133e}
+body[data-landscape] #app footer :is(.sync,#resync,time,#offset) {color:white}
+body[data-landscape] #app footer #play {color:#231c41;background:#fff}
+body[data-landscape=dawn] #app :is(header,.track) {text-shadow:0 1px 5px #2822509c}
+body[data-landscape=dawn] #app #listen {text-shadow:none}
+body[data-landscape=dawn] #app::before {
+ content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;
+ background:linear-gradient(#28205966,#2b21544d 24%,transparent 36%);
+}
+body:not([data-landscape]) #app {background:linear-gradient(rgb(0 0 0 / var(--dim)),rgb(0 0 0 / var(--dim))),#1a202b}
+@media(prefers-reduced-motion:no-preference) {
+ body[data-landscape] #app :is(.original,.hangul,header,.track,.meta .row,#listen,.empty-state p,.empty-state strong) {
+  transition:color .75s,background-color .75s;
+ }
+}
+
+body.mini[data-landscape] #app::after {
+  background:linear-gradient(to bottom, transparent 40%, #170f3240 49%, #170f32a8 58%, #170f3238 100%),
+             rgb(10 5 31 / clamp(0,calc(var(--dim) - .16),.64));
+}
+body.mini[data-landscape=dawn] #app::before {
+  background:linear-gradient(#20194f77,#241a5399 36%,transparent 56%);
+}
+body.mini[data-landscape] #seek {
+  background:linear-gradient(90deg,white var(--pct),#ffffff70 var(--pct)) no-repeat center/100% 4px;
+}
+body.mini[data-landscape] #app footer {text-shadow:0 1px 4px #17112d}
+body.mini[data-landscape] #app .cover {background-size:cover}

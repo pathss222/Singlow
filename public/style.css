@@ -572,7 +572,6 @@ select {
 #songPage:not([hidden]) {
   width: 100%;
   min-height: 48px;
-  margin-bottom: 10px;
   padding: 10px;
   white-space: normal;
 }
@@ -615,10 +614,14 @@ select {
   gap: 10px;
 }
 .lyrics-actions:has(#importAgain:not([hidden])) { grid-template-columns: 1fr 1fr; }
-#results:not(:empty) + .lyrics-actions {
-  margin-top: 12px;
+.search-options {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
 }
-.lyrics-actions .soft {
+.search-options #results:empty { display: none; }
+.search-options #forgetCover { justify-self: start; }
+.search-options .soft {
   min-height: 48px;
   padding: 10px 14px;
   line-height: 1.4;
@@ -1318,6 +1321,27 @@ select {
   }
 }
 
+#kind.searching {
+  background: #bad4ca22;
+  color: #c2f3df;
+  font-size: 14px;
+}
+#kind.searching::before {
+  content: '';
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border: 2px solid #bad4ca55;
+  border-top-color: currentColor;
+  border-radius: 50%;
+  margin-right: 7px;
+  vertical-align: -2px;
+  animation: sync-search 1s linear infinite;
+}
+@keyframes sync-search { to { transform: rotate(360deg) } }
+@media (prefers-reduced-motion: reduce) {
+  #kind.searching::before { animation: none; }
+}
 #resumeVerse {
   font-size: 13px;
   color: #c4e4d7;
@@ -1383,7 +1407,9 @@ footer :disabled {
 }
 #library { gap: 6px; min-height: 36px; }
 #library svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
-#favorite, .shelfRow > button:nth-child(2) { font-size: 26px; color: #dbc5fd; min-width: 32px; }
+#favorite, .shelfRow > button:nth-child(2) { color: #dbc5fd; min-width: 32px; min-height: 32px; }
+:is(#favorite, .shelfRow > button:nth-child(2)) svg { width: 24px; height: 24px; stroke-width: 1.85; pointer-events: none; }
+:is(#favorite, .shelfRow > button:nth-child(2))[aria-pressed=true] svg { fill: currentColor; }
 .shelfTabs, #lyricTools { display: flex; gap: 10px; }
 .shelfTabs > button, #lyricTools button, #lineForm button, #returnList {
   flex: 1; border: 1px solid #ffffff28; border-radius: 13px; padding: 10px 12px;
@@ -1408,4 +1434,50 @@ footer :disabled {
 @media(max-width:620px) {
   .desktop header { height:auto; padding: 8px 0; grid-template-columns: auto 1fr; }
   .desktop .actions { grid-column: 1/-1; justify-self: stretch; justify-content: space-between; }
+}
+
+/* Startup downloads */
+.update-flight {
+  position:fixed; z-index:1000; top:clamp(12px,13vh,120px); left:50%;
+  width:min(404px,92vw); transform:translateX(-50%); isolation:isolate;
+  padding:18px 24px 24px; overflow:hidden; border:1px solid #dafff32e;
+  border-radius:24px; background:#171e2b; box-shadow:0 18px 62px #0008;
+  animation:flight-in .55s cubic-bezier(.16,1,.3,1) both;
+}
+.update-flight::before {
+  content:""; position:absolute; inset:-55%; z-index:-1;
+  background:radial-gradient(ellipse at 30% 19%,#70efcf38,transparent 46%),
+    radial-gradient(ellipse at 78% 73%,#a686ff40,transparent 42%);
+  animation:flight-glow 5s ease-in-out infinite alternate;
+}
+.update-flight > header {
+  display:flex; align-items:center; gap:10px; padding:0; height:36px;
+  border:0; margin:0; background:none; font:700 23px Outfit,sans-serif;
+}
+.update-flight header span {display:flex;align-items:center;gap:3px;height:34px}
+.update-flight header i {width:3px;border-radius:4px;background:#b9f4e4;animation:flight-beat .8s ease-in-out infinite alternate}
+.update-flight header button {margin-left:auto;color:#bcc5d6;width:32px;height:32px;border-radius:50%;font:22px Arial}
+.update-flight header button:hover {background:#ffffff14}
+.update-flight > div {display:grid;grid-template-columns:1fr auto;gap:10px;margin-top:19px;align-items:center;font-size:15px}
+.update-flight b {font-weight:600;line-height:1.4}
+.update-flight output {font:600 19px Outfit,sans-serif;font-variant-numeric:tabular-nums;color:#b7f5e2}
+.update-flight [role=progressbar] {grid-column:1/-1;background:#ffffff14;height:7px;border-radius:9px;overflow:hidden}
+.update-flight [role=progressbar] i {
+  display:block; height:100%; width:0; border-radius:inherit; transition:width .22s ease-out;
+  background:linear-gradient(100deg,#ac9ffa,#97dee8 36%,#c1ffe6 58%,#fff 65%,#a3e9eb 72%,#ac9ffa);
+  background-size:240% 100%; animation:flight-stream 2.1s linear infinite;
+}
+.update-flight [data-phase=verify] i:only-child {width:40% !important;animation:flight-scan 1.2s ease-in-out infinite alternate}
+.update-flight [data-phase=failed] [role=progressbar] {display:none}
+.update-flight [data-phase=failed] b {color:#ffbdbd}
+.update-flight [data-phase=ready] [role=progressbar] i {background:#aceddc;animation:flight-complete .85s ease-out}
+.update-flight.depart {animation:flight-in .32s ease-in reverse both}
+@keyframes flight-complete {from {filter:brightness(1.6)} to {filter:brightness(1)}}
+@keyframes flight-in {from {opacity:0;transform:translate(-50%,-22px) scale(.94)} to {opacity:1;transform:translate(-50%,0)}}
+@keyframes flight-glow {to {transform:translate(10%,10%) rotate(24deg)}}
+@keyframes flight-beat {to {transform:scaleY(.32);background:#b5a6fb}}
+@keyframes flight-stream {to {background-position:172% 0}}
+@keyframes flight-scan {to {transform:translateX(150%)}}
+@media (prefers-reduced-motion:reduce) {
+  .update-flight,.update-flight::before,.update-flight * {animation:none !important;transition:none !important}
 }

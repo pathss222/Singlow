@@ -205,7 +205,7 @@ def from_page(page, path, artist=None):
         if text := lyrics(block):
             return dict(
                 title=page.title,
-                artist=artist or "나무위키",
+                artist=artist or "가수 정보 없음",
                 text=text,
                 synced=False,
                 source=ORIGIN + path,

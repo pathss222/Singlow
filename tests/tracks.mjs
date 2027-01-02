@@ -92,10 +92,12 @@ const { detectedBreak } = await import('../public/interlude.js')
 const pause = detectedBreak(cues,62,2.6,0,1,195)
 assert.equal(pause.cue,61)
 assert.ok(pause.limit<61 && pause.cue+pause.grace===195)
-const { PhraseClock } = await import('../public/lyrics.js')
-const clock = new PhraseClock()
-assert.equal(clock.observe(101,[24,104],true),false)
-assert.equal(clock.observe(104,[27,107],true),true)
-assert.equal(clock.shift,3)
+const { themeAt } = await import('../public/landscape.js')
+assert.deepEqual([0,3,4,6,7,16,17,19,20,23].map(themeAt),
+  ['night','night','dawn','dawn','day','day','sunset','sunset','night','night'])
+const { sameRecording } = await import('../public/tracks.js')
+const video = {title:'[Cover] Uru - Prologue'}
+assert.equal(sameRecording({title:'Prologue',artist:'Uru'},video),true)
+assert.equal(sameRecording({title:'Uru',artist:'Kida'},video),false)
 const wordLine=parse('[00:00]<00:00>Test <00:02>more<00:04>',6).lines[0]
 assert.deepEqual(wordLine.words.map(w=>w.index),[0,5,9])

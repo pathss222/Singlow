@@ -231,6 +231,10 @@ async def namu(body: WikiRequest):
 
 @app.get("/api/youtube")
 async def video_info(video_id: str = Query(pattern=r"^[a-zA-Z0-9_-]{11}$")):
+    from catalog import video_credit
+    song = await asyncio.to_thread(video_credit,video_id)
+    if song:
+        return dict(title=song[0],artist=song[1],credit=dict(title=song[0],artist=song[1]))
     known = {
         "he2W_4xY5Zo": ("스텔라이브 (StelLive) | Twinkle", "StelLive"),
         "k_iuBjvLtLs": ("Aseri / ”am00:02”", "Aseri"),

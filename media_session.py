@@ -203,7 +203,7 @@ class PlaybackTracker:
                 return None
             if self.missing_since is None:
                 self.missing_since = now
-            if now - self.missing_since < 0.55:
+            if now - self.missing_since < (1.8 if self.last and self.last[0]['playing'] else 0.55):
                 return None
             self.lost = True
             return dict(playing=False, position=None, rate=1, lost=True)

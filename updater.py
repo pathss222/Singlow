@@ -19,6 +19,13 @@ FILES = {"VERSION", "catalog.json.gz", "catalog-LICENSE.txt", "desktop.py",
          "reading.py", "vocals.py", "wiki.py"}
 current = ""
 status = ""
+progress = None
+
+
+def report(phase, tag="", received=0, total=0):
+    global progress
+    progress = dict(phase=phase, tag=tag, received=received, total=total)
+
 
 
 def version(tag):
@@ -64,6 +71,7 @@ def stage(client, installed, cache):
     if not 0 < asset["size"] <= LIMIT:
         raise ValueError("Invalid size")
     url = f"https://github.com/{REPO}/releases/download/{tag}/{ASSET}"
+    report("download", tag, 0, asset["size"])
     data = bytearray()
     for _ in range(4):
         with client.stream("GET", url) as r:
@@ -77,7 +85,9 @@ def stage(client, installed, cache):
                 data.extend(chunk)
                 if len(data) > asset["size"]:
                     raise ValueError("Excess data")
+                report("download", tag, len(data), asset["size"])
             break
+    report("verify", tag)
     digest = hashlib.sha256(data)
     if len(data) != asset["size"] or asset["digest"] != "sha256:" + digest.hexdigest():
         raise ValueError("Update integrity check failed")
@@ -87,6 +97,7 @@ def stage(client, installed, cache):
         temp = Path(folder) / "verified"
         temp.write_bytes(digest.digest() + data)
         os.replace(temp, cache)
+    report("ready", tag)
     return f"다음 실행 때 {tag} 적용 예정"
 
 
@@ -96,13 +107,17 @@ def check():
         import httpx
         with httpx.Client(timeout=12, trust_env=False, follow_redirects=False) as client:
             status = stage(client, current, CACHE)
+            if progress["phase"]=="check":
+                report("idle")
     except Exception:
+        report("failed" if progress and progress["phase"] in ("download", "verify") else "idle")
         status = "업데이트를 확인하지 못했어요. 다음 실행 때 다시 확인해요."
 
 
 def start(enabled):
     global status
     if current and enabled:
+        report("check")
         status = "업데이트 확인 중"
         threading.Thread(target=check, daemon=True).start()
 

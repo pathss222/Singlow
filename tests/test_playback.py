@@ -53,9 +53,15 @@ class PlaybackTests(unittest.TestCase):
         self.assertFalse(watch.observe(frame(None, False), 2)["playing"])
         self.assertTrue(watch.observe(frame(None), 3)["playing"])
         self.assertIsNone(watch.observe(None, 3.1))
-        self.assertTrue(watch.observe(other, 3.8)["lost"])
-        self.assertIsNone(watch.observe(other, 4))
-        self.assertTrue(watch.observe(frame(None), 5)["playing"])
+        # Brief browser metadata gaps should not interrupt active playback.
+        self.assertIsNone(watch.observe(other, 3.8))
+        self.assertIsNone(watch.observe(other, 4.89))
+        self.assertTrue(watch.observe(other, 4.91)["lost"])
+        self.assertIsNone(watch.observe(other, 5))
+        self.assertTrue(watch.observe(frame(None), 6)["playing"])
+        watch.observe(frame(None, False), 7)
+        self.assertIsNone(watch.observe(None, 7.1))
+        self.assertTrue(watch.observe(other, 7.7)["lost"])
 
     def test_pause_does_not_add_elapsed(self):
         now = datetime.now(timezone.utc)

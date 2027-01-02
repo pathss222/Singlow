@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import bisect
+import re
+import sys
 import threading
 import time
 from contextlib import ExitStack
@@ -32,9 +34,53 @@ def _font(size, index, family=""):
     )
 
 
+def _rtl_mask(text, size, width):
+    # Pillow's bundled BASIC engine cannot shape Arabic. Use Windows text
+    # layout to join letters, handle bidi ordering and fall back across fonts.
+    import clr
+    clr.AddReference("System.Drawing")
+    from System.Drawing import Bitmap, Graphics, Font, FontStyle, Brushes, GraphicsUnit, PointF
+    from System.Drawing.Text import TextRenderingHint
+    from System.Drawing.Imaging import ImageFormat
+    from System.IO import MemoryStream
+    from contextlib import ExitStack
+    from io import BytesIO
+    with ExitStack() as stack:
+        def keep(item):
+            stack.callback(item.Dispose)
+            return item
+        image=keep(Bitmap(width+8, size*3+8))
+        g=keep(Graphics.FromImage(image))
+        g.TextRenderingHint=TextRenderingHint.AntiAliasGridFit
+        font=keep(Font("Segoe UI",float(size),FontStyle.Bold,GraphicsUnit.Pixel))
+        length=g.MeasureString(text,font).Width
+        if length>width:
+            font=keep(Font("Segoe UI",max(6.,size*width/length),FontStyle.Bold,GraphicsUnit.Pixel))
+        g.DrawString(text,font,Brushes.White,PointF(2.,2.))
+        stream=keep(MemoryStream())
+        image.Save(stream,ImageFormat.Png)
+        mask=Image.open(BytesIO(bytes(stream.ToArray()))).convert("RGBA").getchannel("A")
+        return mask.crop(mask.getbbox()) if mask.getbbox() else None
+
+
 def _label(text, size, color, index, max_width, outline, weight, family=""):
     # Fit the whole phrase without wrapping the pronunciation onto the next cue.
     border = max(1, round(size * weight / 40)) if weight else 0
+    if sys.platform=="win32" and re.search(r"[\u0590-\u08ff\ufb1d-\ufdff\ufe70-\ufeff]",text):
+        try:
+            mask=_rtl_mask(text,size,max_width-4*border)
+        except Exception:
+            mask=None
+        if mask is not None:
+            pad=border+2
+            area=(mask.width+2*pad,mask.height+2*pad)
+            alpha=Image.new("L",area)
+            alpha.paste(mask,(pad,pad))
+            label=Image.new("RGBA",area)
+            if border:
+                label.paste(outline,(0,0,*area),alpha.filter(ImageFilter.MaxFilter(2*border+1)))
+            label.paste(color,(0,0,*area),alpha)
+            return label
     font = _font(size,index,family)
     if family:
         missing=bytes(font.getmask(chr(0x10ffff)))

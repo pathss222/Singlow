@@ -25,6 +25,48 @@ if os.name=="nt":
     user.IsWindowVisible.argtypes=[w.HWND]
     user.GetWindowTextLengthW.argtypes=[w.HWND]
 
+# Check only visible browser window captions. Never store or return a tab title.
+_OTT = re.compile(
+    r"(?:^|[|\-–—:·]\s*)(?:netflix|넷플릭스|tving|티빙|웨이브|wavve|watcha|왓챠|"
+    r"disney\s*(?:\+|plus)|디즈니\s*(?:\+|플러스)|coupang\s*play|쿠팡플레이|"
+    r"prime\s*video|프라임 비디오|apple\s*tv\+?)\s*(?:$|[|\-–—:·])",re.I)
+
+def ott_caption(caption):
+    title=re.sub(r"\s*[-–—]\s*(?:Google Chrome|Microsoft.{0,4}Edge)(?:\s*.*)?$","",caption,flags=re.I)
+    return bool(_OTT.search(title.strip()))
+
+def browser_ott(target=""):
+    browsers={"chrome.exe","msedge.exe"}
+    if target:
+        browsers.intersection_update([target.lower()])
+    if not browsers:return False
+    detected=False
+    user.GetWindowTextW.argtypes=[w.HWND,w.LPWSTR,c.c_int]
+    user.GetClassNameW.argtypes=[w.HWND,w.LPWSTR,c.c_int]
+    @c.WINFUNCTYPE(w.BOOL,w.HWND,w.LPARAM)
+    def visit(hwnd,unused):
+        nonlocal detected
+        if not user.IsWindowVisible(hwnd):return True
+        name=c.create_unicode_buffer(80)
+        if not user.GetClassNameW(hwnd,name,len(name)) or not name.value.startswith("Chrome_WidgetWin_"):
+            return True
+        pid=w.DWORD()
+        user.GetWindowThreadProcessId(hwnd,c.byref(pid))
+        handle=kernel.OpenProcess(0x1000,False,pid.value)
+        if not handle:return True
+        try:
+            buf=c.create_unicode_buffer(2048)
+            n=w.DWORD(len(buf))
+            if kernel.QueryFullProcessImageNameW(handle,0,buf,c.byref(n)) and Path(buf.value).name.lower() in browsers:
+                if user.GetWindowTextW(hwnd,buf,len(buf)) and ott_caption(buf.value):
+                    detected=True
+        finally:
+            kernel.CloseHandle(handle)
+        return not detected
+    user.EnumWindows(visit,0)
+    return detected
+
+
 def apps():
     found={}
     @c.WINFUNCTYPE(w.BOOL,w.HWND,w.LPARAM)
@@ -196,6 +238,49 @@ class WindowsTools:
         try:return asyncio.run(asyncio.wait_for(read(),2))
         except Exception:return None
 
+    def window_action(self, action):
+        from System import Action
+        from System.Windows.Forms import FormWindowState, Screen, Cursor
+        from System.Drawing import Rectangle, Point
+        form = self._window.native
+        edges = ("w","e","n","nw","ne","s","sw","se")
+        if action == "state":
+            return form.WindowState == FormWindowState.Maximized
+        def apply():
+            maximized = form.WindowState == FormWindowState.Maximized
+            if action == "close":
+                form.Close()
+                return
+            elif action == "minimize":
+                form.WindowState = FormWindowState.Minimized
+                return
+            elif action == "maximize":
+                if maximized:
+                    form.WindowState = FormWindowState.Normal
+                else:
+                    screen = Screen.FromControl(form)
+                    area = screen.WorkingArea
+                    form.MaximizedBounds = Rectangle(area.X-screen.Bounds.X, area.Y-screen.Bounds.Y,
+                                                     area.Width, area.Height)
+                    form.WindowState = FormWindowState.Maximized
+            elif action == "move" or action in edges:
+                if not user.GetAsyncKeyState(1) & 0x8000:
+                    return
+                if maximized:
+                    if action != "move": return
+                    pos = Cursor.Position
+                    fraction = (pos.X-form.Left)/max(1,form.Width)
+                    form.WindowState = FormWindowState.Normal
+                    form.Location = Point(pos.X-int(form.Width*fraction),pos.Y-16)
+                # Hand the drag to Windows for native movement and edge resizing.
+                command = 0xF012 if action=="move" else 0xF001 + edges.index(action)
+                user.ReleaseCapture()
+                user.SendMessageW(w.HWND(form.Handle.ToInt64()),0x0112,command,0)
+                return
+            else:
+                return
+        form.BeginInvoke(Action(apply))
+
     def mini_player(self,on):
         from System import Action
         from System.Windows.Forms import FormWindowState
@@ -354,20 +439,23 @@ class WindowsTools:
 
 
 component_status=""
+component_progress=None
 def install_components():
     import updater, zipfile, httpx
-    global component_status
+    global component_status, component_progress
     dest=updater.BASE/"native-v2"
-    if dest.is_dir() or ((updater.BASE/"loopback.dll").exists() and (updater.BASE/"models/ggml-tiny.bin").exists()):
+    if dest.is_dir() or (updater.BASE/"loopback.dll").exists():
         return
-    component_status="음성 모델과 앱별 인식 모듈을 받는 중이에요."
+    component_progress=dict(phase="check")
+    component_status="앱별 인식 모듈을 받는 중이에요."
     try:
-        tag="v1.4.0"
+        tag="v1.5.0"
         name="Singlow-Runtime-v2.zip"
         with tempfile.TemporaryDirectory(dir=updater.BASE) as tmp, httpx.Client(timeout=60,follow_redirects=True,trust_env=False) as client:
             release=client.get(f"https://api.github.com/repos/{updater.REPO}/releases/tags/{tag}").raise_for_status().json()
             entry=next(a for a in release["assets"] if a["name"]==name)
             if not 0<entry["size"]<100_000_000:raise ValueError()
+            component_progress=dict(phase="download",received=0,total=entry["size"])
             path=Path(tmp)/name
             digest=hashlib.sha256()
             with client.stream("GET",f"https://github.com/{updater.REPO}/releases/download/{tag}/{name}") as res, path.open("wb") as f:
@@ -376,20 +464,21 @@ def install_components():
                     if f.tell()+len(chunk)>entry["size"]:raise ValueError()
                     digest.update(chunk)
                     f.write(chunk)
+                    component_progress=dict(phase="download",received=f.tell(),total=entry["size"])
+            component_progress=dict(phase="verify")
             if path.stat().st_size!=entry["size"] or "sha256:"+digest.hexdigest()!=entry["digest"]:raise ValueError()
             out=Path(tmp)/"ready"
             out.mkdir()
             with zipfile.ZipFile(path) as z:
                 names=z.namelist()
                 if len(names)>20 or sum(i.file_size for i in z.infolist())>110_000_000:raise ValueError()
-                if not {"loopback.dll","ggml-tiny.bin","_pywhispercpp.cp312-win_amd64.pyd"}.issubset(names):raise ValueError()
-                for n in names:
-                    if not re.fullmatch(r"[a-zA-Z0-9_-]+(?:\.cp312-win_amd64)?\.(?:dll|txt|bin|pyd)",n):raise ValueError()
-                    with (out/n).open("xb") as f:f.write(z.read(n))
-            if hashlib.sha256((out/"ggml-tiny.bin").read_bytes()).hexdigest()!="be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21":raise ValueError()
+                if names != ["loopback.dll"]: raise ValueError()
+                (out/"loopback.dll").write_bytes(z.read("loopback.dll"))
             out.rename(dest)
         component_status=""
+        component_progress=dict(phase="ready")
     except Exception:
+        component_progress=dict(phase="failed")
         component_status="음성 구성 요소를 받지 못했어요. 다음 실행 때 다시 시도해요."
 
 
@@ -509,7 +598,7 @@ def clean_preferences(values):
     if not isinstance(values, dict):
         return {}
     result = {}
-    for k in ("shortcuts", "outsideKeys", "tray", "skipAds", "mixMode", "reverseText",
+    for k in ("shortcuts", "outsideKeys", "tray", "skipAds", "skipOTT", "mixMode", "reverseText",
               "hideFull", "fade", "startup"):
         if type(values.get(k)) is bool:
             result[k] = values[k]
@@ -523,6 +612,8 @@ def clean_preferences(values):
         result["keys"] = {k: v for k,v in values["keys"].items()
                           if k in ("overlay","minus","plus","resync","play") and
                           isinstance(v,str) and re.fullmatch(r"(?:Ctrl|Alt|Shift)(?:\+(?:Ctrl|Alt|Shift)){0,2}\+(?:[A-Z0-9]|Left|Right|Up|Down|Space|F[1-9]|F1[0-2])",v)}
+    if values.get("landscape") in ("auto","dawn","day","sunset","night","none"):
+        result["landscape"] = values["landscape"]
     if values.get("searchGenre") in ("all", "jp", "kr", "en", "zh"):
         result["searchGenre"] = values["searchGenre"]
     display = values.get("display")
@@ -540,9 +631,7 @@ def clean_preferences(values):
         "linkPlayback",
         "autoUpdate",
         "coverLookup",
-        "wikiLookup",
         "vocalSync",
-        "phraseSync",
     ):
         if isinstance(values.get(key), bool):
             result[key] = values[key]
@@ -605,7 +694,9 @@ class Bridge(WindowsTools):
 
     def update_status(self):
         import updater
-        return {"version": updater.current, "status": component_status or updater.status}
+        import catalog
+        return {"version": updater.current, "status": component_status or updater.status, "songs": catalog.status(),
+                "jobs": {"app": getattr(updater,"progress",None), "songs": catalog.progress, "voice": component_progress}}
 
     def load_preferences(self):
         try:
@@ -804,6 +895,9 @@ class Bridge(WindowsTools):
         folder.mkdir(parents=True,exist_ok=True)
         os.startfile(str(folder))
 
+    def ott_active(self, target=""):
+        return browser_ott(target)
+
     def media(self):
         from media_session import current_media
         return current_media(self.load_preferences().get("targetApp",""))
@@ -851,7 +945,7 @@ class Bridge(WindowsTools):
     def practice_meter(self, enabled):
         self._practice_meter = enabled is True
 
-    def watch_vocals(self, token, enabled, selected="", waiting=False, phrases=None):
+    def watch_vocals(self, token, enabled, selected="", waiting=False):
         from vocals import VocalMonitor
 
         def emit(change):
@@ -869,7 +963,8 @@ class Bridge(WindowsTools):
                 self._vocals.stop.set()
                 self._vocals = None
             if enabled:
-                self._vocals = VocalMonitor(selected, waiting, emit, phrases)
+                self._vocals = VocalMonitor(selected, waiting, emit)
+                self._vocals.report_onset = True
                 self._vocals.meter_enabled = lambda: self._practice_meter
                 self._vocals.start()
 
@@ -1058,9 +1153,8 @@ def _run_window(event,stop):
     bridge = Bridge()
     import updater
     enabled=bridge.load_preferences().get("autoUpdate", True)
-    updater.start(enabled)
-    if enabled and updater.current:
-        threading.Thread(target=install_components,daemon=True).start()
+    import catalog
+    catalog.start_updates(bridge._prefs_path().parent,enabled)
     window = webview.create_window(
         "Singlow",
         f"http://127.0.0.1:{port}/#desktop",
@@ -1068,6 +1162,7 @@ def _run_window(event,stop):
         width=1120,
         height=730,
         min_size=(480, 200),
+        frameless=True, easy_drag=False,
         background_color="#171c25",
     )
     bridge._attach(window)
@@ -1079,6 +1174,14 @@ def _run_window(event,stop):
     def ready():
         if listener.ident is None:
             listener.start()
+    update_once = threading.Lock()
+    def begin_updates():
+        if not update_once.acquire(blocking=False):
+            return
+        updater.start(enabled)
+        if enabled and updater.current:
+            threading.Thread(target=install_components,daemon=True).start()
+    window.events.loaded += begin_updates
     window.events.shown+=ready
     window.events.closed += bridge._end_watch
     window.events.closed += bridge.cancel

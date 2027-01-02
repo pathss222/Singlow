@@ -10,11 +10,17 @@
     <link rel="stylesheet" href="studio.css" />
   </head>
   <body>
+    <div id="windowTools" hidden>
+      <button data-action="minimize" title="최소화" aria-label="최소화"><svg viewBox="0 0 16 16"><path d="M2 8h12"/></svg></button>
+      <button data-action="maximize" title="최대화" aria-label="최대화"><svg viewBox="0 0 16 16"><path d="M3 3h10v10H3z"/></svg></button>
+      <button data-action="close" title="닫기" aria-label="닫기"><svg viewBox="0 0 16 16"><path d="M3 3l10 10M13 3L3 13"/></svg></button>
+    </div>
     <main id="app">
+      <canvas class="landscape" id="soundscape" aria-hidden="true"></canvas>
       <header>
         <button class="logo" id="reload" title="Singlow 새로고침" aria-label="Singlow 새로고침">
           <svg viewBox="0 0 40 40" aria-hidden="true">
-            <path d="M4 17v6M12 10v20M20 4v32M28 12v16M36 16v8" /></svg
+            <path d="M4 17v6"/><path d="M12 10v20"/><path d="M20 4v32"/><path d="M28 12v16"/><path d="M36 16v8"/></svg
           >Singlow
         </button>
         <div class="row song-search">
@@ -45,15 +51,17 @@
         </div>
       </header>
       <section class="track row">
-        <div class="cover"><i data-icon="audio-lines"></i></div>
+        <div class="cover" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M2 10v4"/><path d="M7 5v14"/><path d="M12 2v20"/><path d="M17 7v10"/><path d="M22 9v6"/></svg>
+        </div>
         <div class="meta">
           <strong id="title">재생 대기</strong>
           <div class="row">
-            <span id="artist"></span><small id="kind" hidden></small
+            <span id="artist"></span><small id="kind" role="status" aria-live="polite" hidden></small
             ><button id="resumeVerse" hidden title="지금 다음 가사 시작">바로 이어가기</button>
           </div>
         </div>
-        <button id="favorite" hidden title="즐겨찾기" aria-label="즐겨찾기" aria-pressed="false">☆</button>
+        <button id="favorite" hidden title="즐겨찾기" aria-label="즐겨찾기" aria-pressed="false"><i data-icon="favorite-star"></i></button>
         <button id="wrongSong" hidden title="이 노래가 아니에요">다른 곡 찾기</button>
         <div class="size-buttons row" role="group" aria-label="자막 크기">
           <button id="smaller" aria-label="글자 작게" title="글자 작게">가−</button>
@@ -92,7 +100,7 @@
             <button id="plus" title="자막 0.5초 빠르게" aria-label="자막 0.5초 빠르게">
               <i data-icon="plus"></i>
             </button>
-            <button id="resync" hidden title="현재 재생 위치에 자막 다시 맞추기" aria-label="싱크 다시 맞추기">
+            <button id="resync" hidden title="현재 위치에서 싱크 다시 감지" aria-label="싱크 다시 맞추기">
               <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2 7M3 4v7h7"/></svg>
               <b>다시 맞추기</b>
             </button>

@@ -58,10 +58,21 @@ export function splitPair(query) {
 }
 
 export function matchesPair(track, first, second) {
-  const title = normalize(track.title)
-  const artist = normalize(track.artist)
-  return (title === normalize(first) && artist === normalize(second)) ||
-    (title === normalize(second) && artist === normalize(first))
+  const titles = [track.title, ...(track.titleAliases || [])].filter(Boolean).map(normalize).filter(Boolean)
+  const artists = [track.artist, ...(track.artistAliases || [])].filter(Boolean).map(normalize).filter(Boolean)
+  const a = normalize(first), b = normalize(second)
+  return (titles.includes(a) && artists.includes(b)) || (titles.includes(b) && artists.includes(a))
+}
+// Compare the selected track with the video, not just the raw window title.
+export function sameRecording(track, media) {
+  if (!media?.title || !track?.title) return false
+  if (track.coverId || track.mediaTitle) return media.title === (track.coverId || track.mediaTitle)
+  const query = mediaQuery(media)
+  if (query?.credit) return matchesPair(track, query.credit.title, query.credit.artist)
+  if (query?.parts.length >= 2 && track.artist)
+    return matchesPair(track, query.parts[0], query.parts[1])
+  return normalize(track.title) === normalize(media.title) &&
+    (!media.artist || !track.artist || normalize(media.artist.replace(/\s*-\s*Topic$/i,''))===normalize(track.artist))
 }
 const quality = (t) =>
   (t.synced ? 4 : 0) +
@@ -161,7 +172,8 @@ export function coverParts(raw, allowUnmarked = false, uploader = '') {
 // title. Parse them before discarding labels or splitting off the performer.
 export function originalCredit(raw) {
   if (!safe(raw)) return
-  const text = raw.normalize('NFKC')
+  // Korean keyboard vertical vowels are often used as credit separators.
+  const text = raw.replace(/[ㅣᅵ]/gu,'|').normalize('NFKC')
   // The original is credited in the description of youtube.com/watch?v=7X6dDcbfzH4.
   // Limit this credit to the verified upload, never all songs named Bad.
   if (/^bad\s*\(arranged ver\.?\)\s*[-–—]\s*유람\s*\(yuram\)\s*[\[【]cover[\]】](?:\s*-\s*YouTube)?$/i.test(text.trim()))
