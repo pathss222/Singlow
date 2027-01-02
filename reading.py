@@ -113,8 +113,24 @@ def japanese(s):
 
         local.tagger = Tagger()
     out = []
-    for t in local.tagger(s):
+    tokens = list(local.tagger(s))
+    skip_counter = False
+    for index, t in enumerate(tokens):
+        if skip_counter:
+            skip_counter = False
+            continue
         sound = t.feature.pron or t.feature.kana
+        # UniDic splits numerals and the step counter. Apply sound changes
+        # before Hangul conversion, without consuming compounds like 歩道.
+        if (t.feature.pos2 == "数詞" and index + 1 < len(tokens)
+                and tokens[index + 1].surface == "歩"):
+            steps = {"一": "イッポ", "二": "ニホ", "三": "サンポ",
+                     "四": "ヨンポ", "五": "ゴホ", "六": "ロッポ",
+                     "七": "ナナホ", "八": "ハッポ", "九": "キューホ",
+                     "十": "ジュッポ", "百": "ヒャッポ", "千": "センポ"}
+            if t.surface in steps:
+                sound = steps[t.surface]
+                skip_counter = True
         if not sound:
             sound = "".join(fallback_kana(c) for c in t.surface)
         # UniDic prefers the formal reading for the pronoun, even in casual lyrics.
@@ -127,7 +143,9 @@ def japanese(s):
             sound = sound[1:]
             if not sound:
                 continue
-        if not out or t.feature.pos1 not in ("助詞", "助動詞", "接尾辞", "補助記号"):
+        chant = (index > 0 and re.fullmatch(r"[ァ-ヺー]+", tokens[index - 1].surface)
+                 and re.fullmatch(r"([ァ-ヺ])\1{1,}ー*", t.surface))
+        if not out or (not chant and t.feature.pos1 not in ("助詞", "助動詞", "接尾辞", "補助記号")):
             out.append("")
         out[-1] += katakana(sound)
     return _unread.sub("…", " ".join(out))

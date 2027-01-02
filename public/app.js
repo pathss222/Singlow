@@ -458,7 +458,10 @@ function play() {
     return
   }
   if (!watching) watchPlayback(true)
-  if (clock() >= song.duration - 0.02) seek(0)
+  if (clock() >= song.duration - 0.02) {
+    manualSync = false
+    seek(0)
+  }
   anchor = performance.now()
   setPlaying(true)
   if (!panel.open) wakeRecognition?.()
@@ -482,6 +485,9 @@ function seek(value, mode = 'auto') {
   refreshCaptions()
   draw()
 }
+// Only explicit navigation restores saved sections. Media clock corrections
+// and vocal holds may also seek while the user is adjusting the same line.
+let manualSync = false
 function sectionAt(time) {
   return song.points?.findLast(p => p[0] <= time)?.[1] || 0
 }
@@ -494,6 +500,7 @@ function sync(value, remember = true) {
   const old = offset
   offset = clamp(value, -60, 60)
   if (remember && song.libraryId) {
+    manualSync = true
     const now = Math.floor(clock() * 10) / 10
     const last = song.points.findLast(p => p[0] <= now)
     if (last && now - last[0] < 2) last[1] = offset
@@ -533,11 +540,13 @@ async function userSeek(value) {
       if (mediaState === previous) mediaState = { ...previous, position: target, sent: Date.now() }
       mediaShift = shift
       localShift = 0
+      manualSync = false
       return seek(target + shift, 'linked')
     }
     if(practicing && mediaState && !mediaState.lost)return false
     notice('재생 앱의 위치를 바꿀 수 없어 자막만 이동했어요.')
   }
+  manualSync = false
   seek(value, 'local')
 }
 function jump(i) {
@@ -705,7 +714,7 @@ function draw() {
   }
   if (playing) expireHold()
   const time = clamp(clock(), 0, song.duration)
-  if (song.libraryId && offset !== sectionAt(time)) sync(sectionAt(time), false)
+  if (song.libraryId && !manualSync && offset !== sectionAt(time)) sync(sectionAt(time), false)
   const atBreak = !!hold && time >= hold.limit
   if (atBreak !== waiting) {
     waiting = atBreak
@@ -792,6 +801,7 @@ function load(track, at = 0, autoplay = false) {
   $('duration').textContent = format(song.duration)
   $('seek').max = song.duration
   current = -1
+  manualSync = false
   offset = 0
   seek(at)
   sync(sectionAt(at), false)
@@ -1088,7 +1098,7 @@ $('list').onclick = () => {
   open('전체 가사', '<div id="lyricTools"><button class="soft" id="alignLine" aria-pressed="false">지금 부르는 줄 맞추기</button><button class="soft" id="editMode" hidden>가사·발음 수정</button><button class="soft" id="segments" hidden>구간 싱크</button></div><div id="all"></div><p id="credit" hidden></p>')
   $('segments').hidden = !song.libraryId
   $('segments').onclick = () => {
-    open('구간 싱크', '<p>재생 중 − 또는 +로 맞추면 그 지점부터 자동 저장돼요. 2초 안에 다시 누르면 같은 지점을 수정해요.</p><div id="points"></div><button class="soft" id="returnList">전체 가사로 돌아가기</button>')
+    open('구간 싱크', '<p>− 또는 +로 맞추면 현재 구간에 저장돼요. 숫자를 누르면 0초로 맞춰요. 직접 조정한 값은 재생 위치를 옮기거나 곡을 다시 시작할 때까지 유지돼요.</p><div id="points"></div><button class="soft" id="returnList">전체 가사로 돌아가기</button>')
     $('returnList').onclick = () => $('list').click()
     const render = () => {
       $('points').replaceChildren()
@@ -1096,6 +1106,7 @@ $('list').onclick = () => {
       song.points.forEach(([at, value], index) => {
         addRow($('points'), format(at) + '부터', (value > 0 ? '+' : '') + value.toFixed(1) + '초', '삭제', () => {
           song.points.splice(index, 1)
+          manualSync = false
           saveSections()
           draw()
           refreshCaptions()
@@ -2552,6 +2563,7 @@ async function showOverlay(start = true) {
   }
 }
 function captionState() {
+  const useSections = song.libraryId && !manualSync
   return {
     lines: song.lines.map(({ time, text, reading }) => ({
       time,
@@ -2564,8 +2576,8 @@ function captionState() {
     release: hold ? holdDeadline() : null,
     rate,
     tempo: alignment.tempo,
-    offset: lyricOffset() - (song.libraryId ? offset : 0),
-    sections: song.libraryId ? song.points : [],
+    offset: lyricOffset() - (useSections ? offset : 0),
+    sections: useSections ? song.points : [],
     ended,
     font:prefs.font, reverseText:prefs.reverseText, fade:prefs.fade,
     posX:prefs.posX,posY:prefs.posY,hideFull:prefs.hideFull,
